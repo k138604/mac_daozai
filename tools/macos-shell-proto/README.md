@@ -13,7 +13,9 @@ cargo build --target aarch64-apple-darwin
 ./target/aarch64-apple-darwin/debug/macos-shell-proto
 ```
 
-交互按键：`L` 切层级（floating 3 → mainMenu 24 → statusBar 25 → veryHigh 100）、`P` 切鼠标穿透、`S` 切顶部对齐方式、`Q`、窗口按钮或菜单栏「退出」关闭。
+交互按键：`L` 切层级（floating 3 → mainMenu 24 → statusBar 25 → veryHigh 100）、`P` 切鼠标穿透、`S` 切顶部对齐方式、`D` 切顶部/底部停靠、鼠标移入展开移出收起、`Q`、窗口按钮或菜单栏「退出」关闭。
+
+`M1_RENDERER=glow|wgpu` 可强制渲染后端；默认先 glow，失败自动退到 wgpu + Metal。
 
 ## 自动探针
 
@@ -33,7 +35,7 @@ M0_FAKE_SAFE_TOP=47 ./target/aarch64-apple-darwin/debug/macos-shell-proto --prob
 
 | 项目 | 结果 |
 | --- | --- |
-| `with_always_on_top()` 的初始层级 | 24（`NSMainMenuWindowLevel`） |
+| `with_always_on_top()` 的初始层级 | 3（`NSFloatingWindowLevel`，只高于普通窗口；早前误记为 24，原因是探针在原型设完 24 后才读） |
 | 层级 3 / 24 / 25 / 100 | 设置后读回全部一致 |
 | 鼠标穿透开关 | 读回 true / false 正确 |
 | 透明 / 无阴影 | `isOpaque=false`，`hasShadow=false` |
@@ -49,6 +51,8 @@ M0_FAKE_SAFE_TOP=47 ./target/aarch64-apple-darwin/debug/macos-shell-proto --prob
 | 单实例 | 第一个实例持锁时，第二个实例的探针读到 `locked=false` 并报 `PROBE_FAIL` |
 | 数据目录 | `~/Library/Application Support/com.daozai.macos.proto` |
 | LaunchAgent | 生成 482 字节 plist，含 Label / ProgramArguments / RunAtLoad / KeepAlive |
+| 渲染兜底 | glow 与 wgpu(Metal) 后端探针均 `PROBE_OK`；默认先试 glow，失败退 wgpu |
+| 顶部/底部停靠 | 顶部收起 y=1311（注入 47pt 刘海）、展开 y=1183；底部 y=6，高度 82→210 向上展开 |
 
 ## 已知限制
 

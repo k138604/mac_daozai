@@ -100,6 +100,7 @@ impl MousePassthroughKey {
     }
 }
 
+#[cfg(windows)]
 fn env_dir(key: &str) -> PathBuf {
     PathBuf::from(std::env::var(key).unwrap_or_else(|_| ".".into()))
 }
@@ -108,7 +109,18 @@ pub fn config_dir() -> PathBuf {
     if let Ok(root) = std::env::var("DAOZAI_DATA_DIR") {
         return PathBuf::from(root);
     }
-    env_dir("APPDATA").join("Daozai")
+    #[cfg(windows)]
+    {
+        env_dir("APPDATA").join("Daozai")
+    }
+    // macOS 上 APPDATA 不存在，旧回退会在当前工作目录建 Daozai/ 文件夹。
+    #[cfg(not(windows))]
+    {
+        let home = std::env::var_os("HOME")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("."));
+        home.join("Library/Application Support/Daozai")
+    }
 }
 
 fn read_kv(path: &Path) -> Vec<(String, String)> {

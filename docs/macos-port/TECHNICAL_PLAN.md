@@ -117,7 +117,7 @@ cargo test   --target aarch64-apple-darwin
 
 差异与风险：
 
-- ~~winit 的 `AlwaysOnTop` 是否压住菜单栏需在 M4 上实测。~~ **M0 已实测**：`with_always_on_top()` 在 macOS 上把 `NSWindow.level` 设为 **24**（`NSMainMenuWindowLevel`，与菜单栏同级），无需额外 AppKit 代码即可置顶；25 / 100 也能写入并读回，作为「压过菜单栏」的可选档位保留。全屏 App 之上的表现仍需在带刘海机型复核。
+- ~~winit 的 `AlwaysOnTop` 是否压住菜单栏需在 M4 上实测。~~ **M0 已实测并修正**：`with_always_on_top()` 在 macOS 上把 `NSWindow.level` 设为 **3**（`NSFloatingWindowLevel`，只高于普通窗口）。早前记录成 24 是因为探针在原型自己 `setLevel(24)` 之后才读数，属于测量错误。要让岛体与菜单栏同级或更高，必须显式调用 AppKit `setLevel(24/25/100)`；是否压住菜单栏、全屏 App 之上的表现仍需在带刘海机型复核。
 - `with_taskbar(false)` 在 macOS 不产生 Dock 图标隐藏效果；是否出现在 Dock 由 `LSUIElement` 或运行时 `NSApp.setActivationPolicy(.accessory)` 决定。首版建议设为 accessory，仅通过菜单栏图标管理。
 - 无边框窗口在 macOS 默认仍可能参与「窗口切换」和 Mission Control，需要用 `NSWindow.collectionBehavior` 调整；这属于实测项。
 - `with_transparent(true)` + `clear_color` 透明可保留，但 macOS 的窗口圆角/阴影与 Windows 不同，皮肤绘制需做视觉验收。
@@ -129,7 +129,7 @@ cargo test   --target aarch64-apple-darwin
 | 验证项 | 结果 |
 | --- | --- |
 | 编译 | `cargo build --target aarch64-apple-darwin` 通过，无警告 |
-| winit 置顶 | `with_always_on_top()` 设出的 `NSWindow.level` 实测为 **24**；3 / 25 / 100 逐个设置并读回一致 |
+| winit 置顶 | `with_always_on_top()` 的初始 `NSWindow.level` 实测为 **3**（floating）；显式设置 3 / 24 / 25 / 100 后读回一致 |
 | 透明与形状 | `isOpaque=false`、`hasShadow=false`，渲染为顶部居中圆角胶囊；320×82 pt 在 Retina 下截图为 640×164 px |
 | 鼠标穿透 | `setIgnoresMouseEvents` 开/关读回分别为 true / false |
 | 定位算法 | 本机无刘海、真实 `safeAreaInsets.top=0`；注入 `M0_FAKE_SAFE_TOP=47` 后，对齐安全区的窗口 y 由 1358 变为 1311，恰好上移 47 pt |
@@ -157,7 +157,16 @@ cargo test   --target aarch64-apple-darwin
 
 1. 本机菜单栏不在截图链路里，托盘图标只做了程序级验证（`TRAY_READY true`），视觉位置仍需在日常桌面会话里确认。
 2. 原型固定 82 pt 高度时底部「退出」按钮被裁掉一点，正式版按内容自适应高度。
-3. **M1 尚未接入主工程**：渲染兜底、四边停靠、收起/展开交互仍是待办，产品代码保持未改动。
+3. **停靠交互尚未接入主工程**：顶部/底部停靠与鼠标展开/收起目前只在原型验证，主程序里的窗口定位仍沿用旧逻辑。
+
+### M1 集成进展（同日）
+
+- 主工程 `cargo check --target aarch64-apple-darwin --lib --bin daozai` 已通过。修了两处 macOS 编译缺口：`Env.network` / `Env.volume` 在没有 `system` 模块时给 `None`，不显示假数据；一个依赖 Windows 登录模块的测试加了 `#[cfg(windows)]`。
+- `graphics::launch_compatible` 在 macOS 改用 `wgpu::Backends::METAL`，Windows 的 DX12/Vulkan 路径保持不变；`cargo test --target aarch64-apple-darwin --bin daozai graphics::tests` 11 项通过，DX12 专属断言已限定 Windows。
+- 主程序入口在 eframe 创建回调里注册中文字体；实机启动后截图确认中文正常显示、岛体渲染无黑屏。
+- 修正 `model::config_dir()` 的 macOS 回退：原先 `APPDATA` 缺失时回退到当前目录，会在工作目录生成 `Daozai/`；现改为 `~/Library/Application Support/Daozai`，`DAOZAI_DATA_DIR` 环境变量仍优先。
+- 集成时修正了 M0 的层级测量错误：winit 的 `with_always_on_top()` 实际给的是 **3**（floating），不是 24；要压住菜单栏仍需显式 `setLevel(24/25)`。
+- 剩余：把原型的顶部/底部停靠、鼠标展开/收起、菜单栏图标、单实例和 LaunchAgent 接进 `Shell`，并补 macOS 系统信息实现。
 
 ### 刘海定位
 

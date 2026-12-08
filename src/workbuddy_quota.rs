@@ -212,6 +212,8 @@ impl Connect {
         assert!(session.auth.is_none());
         assert_eq!(session.cookie,"session=test");
     }
+    // 官网登录依赖 Windows 专属的浏览器登录模块，macOS 测试构建里跳过。
+    #[cfg(windows)]
     #[test]
     #[ignore="手动验证默认浏览器官网登录，需用户完成登录"]
     fn workbuddy_login_without_extension(){

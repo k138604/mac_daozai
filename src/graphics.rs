@@ -102,7 +102,17 @@ fn small_memory_blocks(descriptor:eframe::wgpu::DeviceDescriptor<'static>)->efra
     eframe::wgpu::DeviceDescriptor{memory_hints:eframe::wgpu::MemoryHints::MemoryUsage,required_limits,..descriptor}
 }
 
+/// macOS 没有 DX12 / Vulkan，兼容后端直接用 Metal；失败仍交回外层的 OpenGL 兜底。
+#[cfg(not(windows))]
+fn launch_compatible(options:eframe::NativeOptions,launch:&mut impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
+    daozai::renderer::set_compat_active(true);
+    let result=launch(compatible(options,eframe::wgpu::Backends::METAL));
+    if result.is_err() {daozai::renderer::set_compat_active(false);}
+    result
+}
+
 /// 兼容渲染优先使用 Direct3D 12，普通启动失败后交给外层尝试 OpenGL。
+#[cfg(windows)]
 fn launch_compatible(options:eframe::NativeOptions,launch:&mut impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
     launch_compatible_with(daozai::renderer::compat_prefers_vulkan(),options,launch)
 }
@@ -229,6 +239,7 @@ mod tests {
         assert!(result.is_ok());assert_eq!(attempts,2);
     }
 
+    #[cfg(windows)]
     #[test]
     fn compatible_rendering_does_not_auto_retry_vulkan_after_dx12_failure(){
         let mut backends=Vec::new();

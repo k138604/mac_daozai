@@ -6,7 +6,7 @@ publish = false
 description = "M0 原型：验证 macOS 灵动岛窗口层级与刘海定位"
 
 [dependencies]
-eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts"] }
+eframe = { version = "0.31", default-features = false, features = ["glow", "wgpu", "default_fonts"] }
 objc2 = "0.6"
 objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSView", "NSWindow", "NSScreen"] }
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }

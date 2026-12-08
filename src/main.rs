@@ -552,7 +552,11 @@ impl Shell {
             date,
             battery: self.sys.0,
             charging: self.sys.1,
-            network: Some(self.system_state.network),
+            network: {
+                #[cfg(windows)] { Some(self.system_state.network) }
+                // macOS 版尚未接入系统服务，先不给 UI 假数据。
+                #[cfg(not(windows))] { None }
+            },
             cursor,
             desktop_cursor,
             primary_down:{
@@ -585,7 +589,10 @@ impl Shell {
                 #[cfg(not(windows))] {None}
             },
             media: self.media.lock().map(|m| m.clone()).unwrap_or_default(),
-            volume: self.system_state.volume,
+            volume: {
+                #[cfg(windows)] { self.system_state.volume }
+                #[cfg(not(windows))] { None }
+            },
             bt: self.bt.clone(),
             bt_ready: self.bt_ready,
             receivers: self.receivers.clone(),
@@ -1858,6 +1865,28 @@ fn disable_material(app: &mut App, ctx: &egui::Context, error: String, _installe
     }
 }
 
+/// macOS 上给 egui 注册中文字体。必须在创建任何文字之前调用，否则字形已按默认字体缓存。
+#[cfg(not(windows))]
+fn install_macos_cjk_font(ctx:&egui::Context) {
+    use std::sync::Arc;
+    // 系统自带的 Arial Unicode.ttf 是真 TTF，ab_glyph 能直接解析；STHeiti 是 TTC 兜底。
+    let candidates=[
+        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
+        "/System/Library/Fonts/STHeiti Medium.ttc",
+    ];
+    for path in candidates {
+        let Ok(bytes)=std::fs::read(path) else {continue};
+        let mut fonts=egui::FontDefinitions::default();
+        fonts.font_data.insert("dao-cjk".to_owned(),Arc::new(egui::FontData::from_owned(bytes)));
+        for family in [egui::FontFamily::Proportional,egui::FontFamily::Monospace] {
+            if let Some(names)=fonts.families.get_mut(&family) {names.push("dao-cjk".to_owned());}
+        }
+        ctx.set_fonts(fonts);
+        return;
+    }
+    eprintln!("WARN: 未找到可用的中文字体，界面中文可能显示为方框");
+}
+
 fn run() -> eframe::Result<()> {
     // 自动重启或「立即重启」拉起的新进程：先等旧进程退出，再做单实例检查。
     diagnostics::wait_for_previous_instance();
@@ -1884,7 +1913,11 @@ fn run() -> eframe::Result<()> {
         .with_visible(false);
     let opts = eframe::NativeOptions { viewport, vsync: !cfg!(windows), ..Default::default() };
     graphics::run(opts,|opts|{
-        let result=eframe::run_native("岛仔",opts,Box::new(|cc|Ok(Box::new(Shell::new(cc)))));
+        let result=eframe::run_native("岛仔",opts,Box::new(|cc|{
+            #[cfg(not(windows))]
+            install_macos_cjk_font(&cc.egui_ctx);
+            Ok(Box::new(Shell::new(cc)))
+        }));
         #[cfg(all(windows, feature = "sdk-material"))]
         if daozai::material::report_run_failure(&result) {
             #[cfg(feature = "sdk-js")]

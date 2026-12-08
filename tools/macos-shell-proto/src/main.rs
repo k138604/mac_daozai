@@ -17,7 +17,7 @@ use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use eframe::egui::{self, Color32, Vec2};
 use fs2::FileExt;
@@ -28,6 +28,7 @@ use objc2_app_kit::{
     NSWindow, NSWindowLevel,
 };
 use objc2_app_kit::NSScreen;
+use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::menu::{Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -47,6 +48,30 @@ const LEVELS: [(&str, NSWindowLevel); 4] = [
     ("statusBar (25)", NSStatusWindowLevel),
     ("veryHigh (100)", 100),
 ];
+
+/// 首版只做顶部和底部；左右停靠需要全局鼠标钩子，见技术方案。
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Dock {
+    Top,
+    Bottom,
+}
+
+impl Dock {
+    fn label(self) -> &'static str {
+        match self {
+            Dock::Top => "顶部",
+            Dock::Bottom => "底部",
+        }
+    }
+}
+
+/// 收起 / 展开时的岛体尺寸（逻辑点）。
+const COLLAPSED_SIZE: (f64, f64) = (320.0, 82.0);
+const EXPANDED_SIZE: (f64, f64) = (320.0, 210.0);
+/// 底部停靠时与 Dock 上沿之间留的空隙。
+const BOTTOM_MARGIN: f64 = 6.0;
+/// 鼠标移出后延迟收起，避免展开瞬间因尺寸变化误判。
+const COLLAPSE_GRACE: Duration = Duration::from_millis(250);
 
 /// macOS 应用数据目录：~/Library/Application Support/<APP_ID>。
 fn data_dir() -> PathBuf {
@@ -160,6 +185,8 @@ fn create_tray() -> Result<TrayIcon, Box<dyn std::error::Error>> {
 struct Proto {
     /// eframe 启动后拿到的原生窗口；只在第一帧绑定一次。
     window: Option<Retained<NSWindow>>,
+    /// 在原型自己改层级之前读到的 winit 初始层级，避免把自设值误当成默认值。
+    initial_level: Option<NSWindowLevel>,
     /// AppKit 的主线程标记，NSScreen 的 API 要求在主线程调用。
     mtm: Option<MainThreadMarker>,
     level_index: usize,
@@ -177,6 +204,12 @@ struct Proto {
     instance_lock: Option<File>,
     data_dir: PathBuf,
     executable: PathBuf,
+    /// 顶部 / 底部停靠，按 D 切换。
+    dock: Dock,
+    /// 鼠标移入展开、移出收起。
+    expanded: bool,
+    /// 记录指针离开的时刻，用于收起延时。
+    pointer_left_at: Option<Instant>,
     info: String,
 }
 
@@ -195,6 +228,7 @@ impl Proto {
         }
         Self {
             window: None,
+            initial_level: None,
             mtm: MainThreadMarker::new(),
             level_index: 1,
             passthrough: false,
@@ -206,7 +240,19 @@ impl Proto {
             instance_lock,
             data_dir,
             executable,
+            dock: Dock::Top,
+            expanded: false,
+            pointer_left_at: None,
             info: "等待窗口就绪".into(),
+        }
+    }
+
+    /// 当前停靠形态下的岛体尺寸（逻辑点）。
+    fn island_size(&self) -> (f64, f64) {
+        if self.expanded {
+            EXPANDED_SIZE
+        } else {
+            COLLAPSED_SIZE
         }
     }
 
@@ -228,6 +274,8 @@ impl Proto {
         let Some(window) = view.window() else {
             return;
         };
+        // 必须先记下 winit 设的层级，下面的 apply_window_state() 会立刻覆盖它。
+        self.initial_level = Some(window.level());
         self.window = Some(window);
         // 命令行二进制没有 Info.plist，窗口默认不会真正上屏；显式激活一次。
         // 正式版打包成 .app 后不需要这一步。
@@ -261,8 +309,7 @@ impl Proto {
         window.setOpaque(false);
 
         // 岛体尺寸使用点（逻辑像素），Retina 下 AppKit 会自动换算成像素。
-        let width = 320.0_f64;
-        let height = 82.0_f64;
+        let (width, height) = self.island_size();
 
         let screen_info: String;
         if let Some(screen) = NSScreen::mainScreen(mtm) {
@@ -281,25 +328,45 @@ impl Proto {
             // Cocoa 的全局坐标原点在左下角，winit 的窗口坐标是左上角系，
             // 转换全部集中在这里，避免散落算术。
             let x = frame.origin.x + (frame.size.width - width) / 2.0;
-            let top = if self.align_to_safe_area {
-                frame.origin.y + frame.size.height - safe_top
-            } else {
-                frame.origin.y + frame.size.height
+            let y = match self.dock {
+                Dock::Top => {
+                    let top = if self.align_to_safe_area {
+                        frame.origin.y + frame.size.height - safe_top
+                    } else {
+                        frame.origin.y + frame.size.height
+                    };
+                    top - height
+                }
+                // visibleFrame 已经扣掉菜单栏和 Dock，底部对齐时再留一点空隙。
+                Dock::Bottom => visible.origin.y + BOTTOM_MARGIN,
             };
-            window.setFrameOrigin(objc2_foundation::NSPoint {
-                x,
-                y: top - height,
-            });
+            // 停靠和展开都会改尺寸，用 setFrame 一次性改好，避免闪一下。
+            window.setFrame_display(
+                NSRect {
+                    origin: NSPoint { x, y },
+                    size: NSSize { width, height },
+                },
+                true,
+            );
         } else {
             screen_info = "未取到主屏".into();
+            window.setFrame_display(
+                NSRect {
+                    origin: window.frame().origin,
+                    size: NSSize { width, height },
+                },
+                true,
+            );
         }
 
         self.info = format!(
-            "{}\n层级 {} · 穿透 {} · 对齐 {}",
+            "{}\n层级 {} · 穿透 {} · 对齐 {} · 停靠 {} · {}",
             screen_info,
             LEVELS[self.level_index].0,
             if self.passthrough { "开" } else { "关" },
-            if self.align_to_safe_area { "安全区" } else { "屏幕顶" }
+            if self.align_to_safe_area { "安全区" } else { "屏幕顶" },
+            self.dock.label(),
+            if self.expanded { "展开" } else { "收起" }
         );
     }
 
@@ -331,9 +398,12 @@ impl Proto {
             }
         }
 
-        // 先看 winit 的 with_always_on_top() 自己设了什么层级，
-        // 这决定了正式版是否可以只靠跨平台选项、不写 AppKit 代码。
-        println!("INITIAL level (winit with_always_on_top) -> {}", window.level());
+        // 读取绑定窗口时保存的初始层级。这里不能再读 window.level()，
+        // 因为 apply_window_state() 已经把它设成 24 了。
+        println!(
+            "INITIAL level (winit with_always_on_top, before our setLevel) -> {:?}",
+            self.initial_level
+        );
 
         // 四个层级逐个设置并读回，确认 AppKit 真的接受这些值。
         for (name, level) in LEVELS {
@@ -390,6 +460,34 @@ impl Proto {
                 }
             }
         }
+
+        // M1 新增：顶部 / 底部停靠与展开 / 收起尺寸。
+        for dock in [Dock::Top, Dock::Bottom] {
+            self.dock = dock;
+            for expanded in [false, true] {
+                self.expanded = expanded;
+                self.apply_window_state();
+                let rect = window.frame();
+                println!(
+                    "DOCK {} expanded={} origin=({:.0},{:.0}) size={:.0}x{:.0}",
+                    dock.label(),
+                    expanded,
+                    rect.origin.x,
+                    rect.origin.y,
+                    rect.size.width,
+                    rect.size.height
+                );
+                let expected = self.island_size();
+                if (rect.size.width - expected.0).abs() > 1.0
+                    || (rect.size.height - expected.1).abs() > 1.0
+                {
+                    failures.push(format!("停靠 {} 展开={} 尺寸异常", dock.label(), expanded));
+                }
+            }
+        }
+        self.dock = Dock::Top;
+        self.expanded = false;
+        self.apply_window_state();
 
         // M1 新增能力：字体、托盘、单实例、数据目录、自启动配置。
         let font_ready = CJK_FONT_READY.load(Ordering::Relaxed);
@@ -452,11 +550,34 @@ impl eframe::App for Proto {
             return;
         }
 
+        // 鼠标移入展开、移出收起。离开时加一点宽限，避免展开瞬间尺寸变化误判。
+        let mut shape_changed = false;
+        if ctx.is_pointer_over_area() {
+            self.pointer_left_at = None;
+            if !self.expanded {
+                self.expanded = true;
+                shape_changed = true;
+            }
+        } else if self.expanded {
+            if self.pointer_left_at.is_none() {
+                self.pointer_left_at = Some(Instant::now());
+            }
+            if self
+                .pointer_left_at
+                .is_some_and(|left_at| left_at.elapsed() >= COLLAPSE_GRACE)
+            {
+                self.expanded = false;
+                self.pointer_left_at = None;
+                shape_changed = true;
+            }
+        }
+
         let input = ctx.input(|i| {
             (
                 i.key_pressed(egui::Key::L),
                 i.key_pressed(egui::Key::P),
                 i.key_pressed(egui::Key::S),
+                i.key_pressed(egui::Key::D),
                 i.key_pressed(egui::Key::Q),
             )
         });
@@ -473,7 +594,23 @@ impl eframe::App for Proto {
             self.apply_window_state();
         }
         if input.3 {
+            self.dock = match self.dock {
+                Dock::Top => Dock::Bottom,
+                Dock::Bottom => Dock::Top,
+            };
+            shape_changed = true;
+        }
+        if input.4 {
             ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+        }
+        if shape_changed {
+            let (width, height) = self.island_size();
+            self.apply_window_state();
+            // AppKit 已经改过 frame，这里同步 egui 内部的视口尺寸，保持布局一致。
+            ctx.send_viewport_cmd(egui::ViewportCommand::InnerSize(Vec2::new(
+                width as f32,
+                height as f32,
+            )));
         }
 
         let now = chrono::Local::now().format("%H:%M:%S").to_string();
@@ -499,6 +636,14 @@ impl eframe::App for Proto {
                             .size(10.0)
                             .color(Color32::from_gray(190)),
                     );
+                    if self.expanded {
+                        ui.add_space(2.0);
+                        ui.label(
+                            egui::RichText::new("鼠标移开收起 · D 切换顶部/底部停靠")
+                                .size(10.0)
+                                .color(Color32::from_gray(190)),
+                        );
+                    }
                     ui.add_space(2.0);
                     if ui.small_button("退出").clicked() {
                         ctx.send_viewport_cmd(egui::ViewportCommand::Close);
@@ -508,10 +653,11 @@ impl eframe::App for Proto {
     }
 }
 
-fn main() -> eframe::Result<()> {
+/// 用指定渲染后端跑一次。eframe 在上下文创建失败时会返回 Err，调用方据此兜底。
+fn run_with(renderer: eframe::Renderer) -> eframe::Result<()> {
     let viewport = egui::ViewportBuilder::default()
         .with_title("岛仔 M1 原型")
-        .with_inner_size([320.0, 82.0])
+        .with_inner_size([COLLAPSED_SIZE.0 as f32, COLLAPSED_SIZE.1 as f32])
         .with_decorations(false)
         .with_transparent(true)
         .with_active(false)
@@ -519,11 +665,12 @@ fn main() -> eframe::Result<()> {
         .with_taskbar(false)
         .with_always_on_top()
         .with_visible(true);
-    let options = eframe::NativeOptions {
+    let mut options = eframe::NativeOptions {
         viewport,
         vsync: true,
         ..Default::default()
     };
+    options.renderer = renderer;
     eframe::run_native(
         "岛仔 M1 原型",
         options,
@@ -533,4 +680,29 @@ fn main() -> eframe::Result<()> {
             Ok(Box::new(Proto::new()))
         }),
     )
+}
+
+fn main() -> eframe::Result<()> {
+    // M1_RENDERER=glow / wgpu 可强制指定后端，便于分别验证两个后端。
+    // 默认先试 glow（macOS 上 OpenGL 已废弃但可用），失败再退到 wgpu + Metal。
+    match std::env::var("M1_RENDERER").ok().as_deref() {
+        Some("glow") => {
+            println!("RENDERER forced glow");
+            run_with(eframe::Renderer::Glow)
+        }
+        Some("wgpu") => {
+            println!("RENDERER forced wgpu");
+            run_with(eframe::Renderer::Wgpu)
+        }
+        _ => {
+            println!("RENDERER trying glow first");
+            match run_with(eframe::Renderer::Glow) {
+                Ok(()) => Ok(()),
+                Err(err) => {
+                    eprintln!("RENDERER glow failed: {err}; fallback to wgpu");
+                    run_with(eframe::Renderer::Wgpu)
+                }
+            }
+        }
+    }
 }
