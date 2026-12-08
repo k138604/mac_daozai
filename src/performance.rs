@@ -7,6 +7,8 @@ use std::time::{Duration, Instant};
 mod windows;
 #[cfg(windows)]
 pub(crate) use windows::start_cpu_probe;
+#[cfg(target_os = "macos")]
+mod macos;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Metric {
@@ -257,7 +259,7 @@ pub(crate) struct Reading {
 pub(crate) const LIST_LEN: usize = 10;
 
 impl Reading {
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     fn clear_temperatures(&mut self) {
         self.cpu_temp = None;
         self.cpu_package_temp = false;
@@ -329,15 +331,15 @@ pub(crate) struct Monitor {
     /// CPU、内存详情的程序列表滚过了几名；`list_view` 记着是哪一页的，换页时回到顶部。
     pub list_first: usize,
     pub list_view: View,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     worker: Option<Worker>,
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     temperature_since: Option<Instant>,
     #[cfg(windows)]
     cpu_power_hold: CpuPowerHold,
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 struct Worker {
     stop: std::sync::mpsc::Sender<()>,
     visible: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -346,7 +348,7 @@ struct Worker {
     power: std::sync::Arc<std::sync::atomic::AtomicU16>,
     samples: std::sync::Arc<std::sync::Mutex<VecDeque<(Instant, Reading)>>>,
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl Worker {
     fn start(ctx: egui::Context, visible: bool, read_temperature: bool) -> Self {
         use std::sync::{
@@ -365,7 +367,10 @@ impl Worker {
         let power = Arc::new(AtomicU16::new(0));
         let wants_power = Arc::clone(&power);
         std::thread::spawn(move || {
+            #[cfg(windows)]
             let mut sampler = windows::Sampler::default();
+            #[cfg(target_os = "macos")]
+            let mut sampler = macos::Sampler::default();
             loop {
                 let at = Instant::now();
                 let reading = sampler.read_requested(at, wants_detail.load(Ordering::Relaxed), wants_temperature.load(Ordering::Relaxed), wants_power.load(Ordering::Relaxed));
@@ -388,7 +393,7 @@ impl Worker {
         Self { stop, visible, detail, temperature, power, samples }
     }
 }
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.stop.send(());
@@ -403,7 +408,7 @@ impl Monitor {
     }
 
     pub fn tick_requested(&mut self, enabled: bool, visible: bool, detail: bool, temperature: bool, power: u16, ctx: &egui::Context) {
-        #[cfg(windows)]
+        #[cfg(any(windows, target_os = "macos"))]
         {
             if !enabled {
                 if self.worker.take().is_some() {
@@ -411,8 +416,11 @@ impl Monitor {
                     self.history.clear();
                 }
                 self.temperature_since = None;
-                self.cpu_power_hold = CpuPowerHold::default();
-                self.latest.cpu_watts = None;
+                #[cfg(windows)]
+                {
+                    self.cpu_power_hold = CpuPowerHold::default();
+                    self.latest.cpu_watts = None;
+                }
                 return;
             }
             if temperature {
@@ -431,21 +439,25 @@ impl Monitor {
             let mut queue = worker.samples.lock().unwrap();
             // 开关切换时，已经启动的采样可能仍带着上一次开启时的温度。
             for (at, reading) in queue.iter_mut() {
+                #[cfg(windows)]
                 self.cpu_power_hold.observe(*at, reading.cpu_watts);
                 if self.temperature_since.is_none_or(|since| *at < since) {
                     reading.clear_temperatures();
                 }
             }
             let now = Instant::now();
+            #[cfg(windows)]
             let held_watts = self.cpu_power_hold.value(now);
             let Some((_, last)) = queue.back() else {
-                self.latest.cpu_watts = held_watts;
+                #[cfg(windows)]
+                { self.latest.cpu_watts = held_watts; }
                 return;
             };
             let previous = std::mem::replace(&mut self.latest, last.clone());
             self.latest.keep_lists(previous);
             // Keep only raw readings in history; hold is for the current UI, not the samples.
-            self.latest.cpu_watts = held_watts;
+            #[cfg(windows)]
+            { self.latest.cpu_watts = held_watts; }
             self.history.extend(queue.drain(..));
             while self
                 .history
@@ -455,7 +467,7 @@ impl Monitor {
                 self.history.pop_front();
             }
         }
-        #[cfg(not(windows))]
+        #[cfg(not(any(windows, target_os = "macos")))]
         let _ = (enabled, visible, detail, temperature, power, ctx);
     }
 }

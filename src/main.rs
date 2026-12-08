@@ -14,6 +14,13 @@ mod graphics;
 #[cfg(target_os = "macos")]
 mod macos_shell;
 
+// 文件对话框的平台别名：Windows 走 COM IFileOpenDialog，macOS 走 NSOpenPanel（osascript）。
+// 两者都返回 Result<Vec<PathBuf>, E> 且错误类型提供 code()，调用处可共用。
+#[cfg(windows)]
+use daozai::system as file_dialog;
+#[cfg(target_os = "macos")]
+use daozai::macos_dialog as file_dialog;
+
 struct Shell {
     app: App,
     t0: Instant,
@@ -1323,7 +1330,7 @@ impl eframe::App for Shell {
                     }
                 },
                 Cmd::CalendarImport=>{
-                    #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择要导入的日历文件（.ics）", "Choose calendar files to import (.ics)"),true){
+                    match file_dialog::pick_files_for(daozai::tr!("选择要导入的日历文件（.ics）", "Choose calendar files to import (.ics)"),true){
                         Ok(files)=>if !files.is_empty(){
                             let read:Vec<(String,String)>=files.iter().map(|path|{
                                 let name=path.file_name().map(|n|n.to_string_lossy().to_string()).unwrap_or_default();
@@ -1336,7 +1343,7 @@ impl eframe::App for Shell {
                     }
                 },
                 Cmd::AddFiles=>{
-                    #[cfg(windows)] match daozai::system::pick_files(){Ok(files)=>if !files.is_empty(){self.app.on_drop(files);self.app.show_page(3);},Err(e)=>self.app.say(daozai::tr!("无法选择文件：{}", "Could not select files: {}";e.code()))}
+                    match file_dialog::pick_files(){Ok(files)=>if !files.is_empty(){self.app.on_drop(files);self.app.show_page(3);},Err(e)=>self.app.say(daozai::tr!("无法选择文件：{}", "Could not select files: {}";e.code()))}
                 },
                 Cmd::DragFile(p)=>{
                     #[cfg(windows)] if let Err(e)=daozai::system::drag_file(&p){self.app.say(daozai::tr!("无法拖出文件：{}", "Could not drag out the file: {}";e.code()));}
@@ -1345,7 +1352,7 @@ impl eframe::App for Shell {
                 Cmd::DisconnectNotifications=>{#[cfg(windows)]{self.incoming=None;self.app.settings.read_notifications=false;self.app.settings.save();self.app.listener_status=daozai::tr!("已断开，不再读取 Windows 通知", "Disconnected from Windows notifications").into();}},
                 Cmd::Reveal(p)=>{let _=daozai::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));},
                 Cmd::QuotaChooseFile=>{
-                    #[cfg(windows)] match daozai::system::pick_files_for(daozai::tr!("选择 AI 账号的登录 JSON 文件", "Choose the AI account sign-in JSON file"),false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say(daozai::tr!("无法选择登录文件", "Could not select the sign-in file"))}
+                    match file_dialog::pick_files_for(daozai::tr!("选择 AI 账号的登录 JSON 文件", "Choose the AI account sign-in JSON file"),false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say(daozai::tr!("无法选择登录文件", "Could not select the sign-in file"))}
                 },
                 Cmd::QuotaRefresh=>{
                     if self.quota_at.ready(Duration::from_secs(15)) {

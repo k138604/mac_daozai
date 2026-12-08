@@ -631,7 +631,12 @@ fn read_session(session:&windows::Media::Control::GlobalSystemMediaTransportCont
     Some(NowPlaying { title, artist, album, source, song_id:None, playing, position, sampled_at, event_time_ms, duration, artwork:None, playback_type, volume:None })
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn query(_artwork:&mut ArtworkCache) -> Option<NowPlaying> {
+    crate::macos_media::query()
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 fn query(_artwork:&mut ArtworkCache) -> Option<NowPlaying> {
     None
 }
@@ -711,7 +716,14 @@ pub fn control(cmd: Transport,source:&str) {
     });
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn control(cmd: Transport,source:&str) {
+    if let Transport::SetVolume(percent)=cmd {crate::music_volume::set_volume(source,percent);return;}
+    if let Transport::SetMute(muted)=cmd {crate::music_volume::set_mute(source,muted);return;}
+    crate::macos_media::control(cmd,source);
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn control(_cmd: Transport,_source:&str) {}
 
 /// QQ 音乐自带的 `/seekto <秒>` 命令：由客户端的单实例通道转交给正在运行的 QQ 音乐，不依赖窗口和界面结构，
@@ -850,7 +862,13 @@ fn seek_apple(session:&windows::Media::Control::GlobalSystemMediaTransportContro
     success
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+pub fn seek(seconds:f64,source:&str)->bool {
+    if !seconds.is_finite() || seconds<0.0{return false;}
+    crate::macos_media::seek(seconds,source)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn seek(_seconds:f64,_source:&str)->bool {false}
 
 fn seek_arrived(current:f64,target:f64,elapsed:f64)->bool {

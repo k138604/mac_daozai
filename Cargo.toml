@@ -92,6 +92,8 @@ keyring = { version = "3", features = ["apple-native"] }
 imap = "2.4"
 imap-proto = "0.10.2"
 native-tls = "0.2"
+# 系统性能采样：sysinfo 在 macOS 用 host_statistics / proc 等公开接口。
+sysinfo = { version = "0.35", features = ["system", "network", "disk"] }
 
 [target.'cfg(windows)'.dependencies]
 bytemuck = { version = "1", features = ["derive"], optional = true }

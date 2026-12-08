@@ -146,11 +146,29 @@ fn apply(source:&str,deadline:Instant,change:impl Fn(&windows::Win32::Media::Aud
     success
 }
 
-#[cfg(not(windows))]
+// macOS 没有单 App 音量接口，音量条改控制系统输出音量；只对已识别的播放器生效，
+// 避免任意来源都能改系统音量。
+#[cfg(target_os = "macos")]
+pub fn read(source:&str)->Option<(u32,bool)>{
+    if !crate::macos_media::is_supported_source(source){return None;}
+    crate::macos_media::system_volume().zip(crate::macos_media::system_muted())
+}
+#[cfg(target_os = "macos")]
+pub fn set_volume(source:&str,percent:u32)->bool{
+    if !crate::macos_media::is_supported_source(source){return false;}
+    crate::macos_media::set_system_volume(percent)
+}
+#[cfg(target_os = "macos")]
+pub fn set_mute(source:&str,muted:bool)->bool{
+    if !crate::macos_media::is_supported_source(source){return false;}
+    crate::macos_media::set_system_muted(muted)
+}
+
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn read(_source:&str)->Option<(u32,bool)>{None}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_volume(_source:&str,_percent:u32)->bool{false}
-#[cfg(not(windows))]
+#[cfg(not(any(windows, target_os = "macos")))]
 pub fn set_mute(_source:&str,_muted:bool)->bool{false}
 
 #[cfg(test)]
