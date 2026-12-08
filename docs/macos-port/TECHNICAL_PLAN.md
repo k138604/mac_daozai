@@ -1,0 +1,241 @@
+# 岛仔 macOS 版 · 技术方案
+
+> 配套：[项目总览](README.md) · [功能矩阵](FEATURE_MATRIX.md) · [不支持清单](UNSUPPORTED.md)
+> 基线：`main` @ `8f8652d`（v0.6.75）
+
+## 1. 总体思路
+
+现状是「一份共享 UI + 一层 Windows 外壳」：
+
+```text
+src/app.rs / pages.rs / extras.rs / calendar / mail / quota / weather / lyrics ...
+        ↑ 纯 egui 绘制 + 网络/本地逻辑，绝大多数可跨平台
+src/main.rs（Shell）—— 把平台服务接到 App 上
+        ↑ 目前 165 处 cfg(windows)，是最大的改造点
+src/native.rs / system.rs / tray.rs / smtc.rs / wechat.rs / bt.rs
+        ↑ 直接调 Win32 / WinRT / DWM / Windows 通知 / 注册表
+```
+
+改造后保持这个形状，只把「外壳」换成 macOS 实现：
+
+```text
+共享层（不变或小幅调整）
+  app / pages / extras / calendar / mail / quota / weather / lyrics / anim / shape / theme / plugin SDK
+        │
+平台抽象层（新增 src/platform/）
+  Window · Media · SystemInfo · Tray · Clipboard · Keyring · Autostart · Launcher · Diagnostics
+        │
+平台实现
+  src/platform/windows/   把现有 native/system/tray/smtc 实现挪进来
+  src/platform/macos/     AppKit / CoreFoundation / AppleScript / IOKit / Keychain
+```
+
+要点：
+
+- **自顶向下切接口，不自底向上堆补丁**。先定义 App 需要的服务类型，再分别实现两个平台。
+- **Windows 代码先原样搬迁到 `platform/windows/`，保证 Windows 版不被改坏**；macOS 实现独立演进。
+- 共享模块里残留的 `cfg(windows)` 逐个评估：能抽象成平台能力的抽象，不能的直接标为 macOS 关闭。
+
+## 2. 平台抽象层设计
+
+建议新增 `src/platform/mod.rs`，按能力域拆模块。类型尽量用共享层已经有的 `model::Settings`、`model::Dock` 等，避免为 macOS 另造一套设置结构。
+
+| 能力 | 建议接口（示意） | Windows 实现来源 | macOS 首版实现 |
+| --- | --- | --- | --- |
+| 窗口 | `Window::new`, `place(dock, display, scale, offset)`, `set_hit_region`, `set_mouse_passthrough`, `set_always_on_top`, `request_repaint` | `native.rs`, `window_bounds.rs`, `display_layout.rs` | winit 窗口 + AppKit 桥 |
+| 显示信息 | `connected() -> Vec<Display>`, `selected(id)`, `safe_area(display)` | `display_layout.rs` | `NSScreen.screens`、`frame` / `visibleFrame` / `safeAreaInsets` |
+| 媒体 | `MediaPoller::poll() -> NowPlaying`, `ControlWorker::play/seek/next` | `smtc.rs` 及播放器私有适配 | AppleScript 按 App 轮询 + 控制；详见 §5 |
+| 系统信息 | `Snapshot { battery, network, lock, ... }`, `observe()` | `system.rs` | IOPMPowerSource / `sysctl` / `host_statistics` / `NSWorkspace` 前台通知 |
+| 托盘 | `Tray::new`, `set_icon`, `on_event`, `single_instance`, `activate_existing` | `tray.rs` | `NSStatusItem`（`tray-icon` crate） |
+| 自启动 | `autostart_status`, `set_autostart` | 注册表 `Run` 项 | `~/Library/LaunchAgents/com.daozai.island.plist` |
+| 剪贴板 | `watch(on_change)`, `read_text`, `write_text`, `drag_file` | `clipboard.rs`, `system.rs` | `NSPasteboard` 变更计数轮询（见 §6） |
+| 凭据 | 统一走 `keyring::Entry`，只调整 feature | `windows-native` | `apple-native` |
+| 文件选择 | `pick_files`, `pick_folder` | `system.rs` | `rfd` crate（NSOpenPanel） |
+| 诊断 | `startup`, `report`, `collect_diagnostics` | `diagnostics.rs`（事件日志等） | 日志文件 + `sysdiagnose` 无关的纯文件收集 |
+
+迁移顺序建议：
+
+1. 先迁 `native` / `tray` / `display_layout` 的**接口**，让 `main.rs` 不再直接出现 `windows::`。
+2. 再迁 `system`（先只保留 macOS 能实现的字段，其余类型保留但值为 `None`）。
+3. 最后迁 `smtc` 与各播放器适配，因为它牵涉最多私有协议。
+
+`main.rs` 的 `Shell` 结构体中现有约 20 个 `#[cfg(windows)]` 字段（`native`、`tray`、`bt_rx`、`system_state`、`incoming`、`backdrop`、`renderer_watch` 等）。改造时把它们改为 `Option<platform::Xxx>` 并且**在两个平台都保留字段**，只在构造时给不同的实现；这样 `update()` 里的分支从「有无此字段」变成「服务是否可用」，逻辑更干净。
+
+## 3. 依赖调整
+
+### Cargo.toml
+
+```toml
+[target.'cfg(windows)'.dependencies]
+# 现状基本保持：windows 0.58、windows-sys 0.61、keyring windows-native、
+# clipboard-win、wgpu dx12、imap/native-tls、halo-battery 等
+
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2                      # Objective-C 运行时绑定
+objc2-app-kit              # NSWindow / NSScreen / NSStatusItem
+objc2-foundation           # Foundation 类型
+tray-icon                  # NSStatusItem 菜单
+rfd                        # NSOpenPanel / NSSavePanel
+keyring = { version = "3", features = ["apple-native"] }
+sysinfo                    # CPU / 内存 / 进程 / 网络，先做基线
+libc
+```
+
+上述依赖只列 crate 与用途，**不在此固定版本号**；实施时以 `Cargo.lock` 解析结果与 crates.io 当前稳定版为准，并把最终版本写回本文件。
+
+注意几点：
+
+- `keyring` 现在是 `[target.'cfg(windows)'.dependencies]` 里的 `windows-native`。macOS 需要 `apple-native`，通过 Keychain 存取；`keyring` 3.x 文档明确支持 `features = ["apple-native", "windows-native"]` 并存，可考虑合并到公共依赖并按平台开 feature，减少 `mail.rs` / `calendar.rs` / `api_quota.rs` 等处的改动。
+- `imap` / `imap-proto` 已 vendor 且是纯 Rust，可跨平台上移出 Windows-only 段；`ureq` 的 `native-tls` 在 macOS 走 Security.framework，Windows 走 Schannel，保留现状即可。
+- `wgpu` 在 macOS 需要 `metal` 后端；`sdk-material` feature 目前强制启用 Windows DirectX/DXGI feature，**在 macOS 构建时不要启用**，GPU 材质插件首版不支持。
+- `vendor/eframe`、`vendor/egui`、`vendor/egui-winit`、`vendor/wgpu-hal` 是带补丁的本地副本。补丁集中在 WGL、DirectComposition、DX12 和缩放；需要在 macOS 构建时确认这些 `cfg(windows)` 代码不被误编译，并复核 `vendor/eframe/src/lib.rs` 里「只缩放主窗口」的补丁是否影响 macOS 下的设置/邮件窗口。
+
+### 构建目标
+
+```bash
+cargo build --release --target aarch64-apple-darwin --bin daozai
+cargo test   --target aarch64-apple-darwin
+```
+
+`.cargo/config.toml` 现有 `[target.x86_64-pc-windows-msvc] rustflags = ["-C", "target-feature=+crt-static"]`，对 macOS 目标无影响，不需要删除。`build.rs` 已在非 Windows 目标提前返回，不会去找 `rc.exe`；macOS 的图标改为 `.icns` 资源由打包脚本写入 `.app/Contents/Resources`。
+
+## 4. 窗口、刘海与停靠
+
+### 窗口创建
+
+共享的 `ViewportBuilder` 配置基本可沿用：
+
+```rust
+.with_decorations(false)
+.with_transparent(true)
+.with_active(false)
+.with_resizable(false)
+.with_taskbar(false)
+.with_always_on_top()
+.with_visible(false)
+```
+
+差异与风险：
+
+- winit 的 `AlwaysOnTop` 在 macOS 文档里只承诺「高于普通窗口」，是否压住菜单栏、是否能在全屏 App 之上显示，需要在 M4 上实测。若不够，用 `objc2-app-kit` 直接设置 `NSWindow.level`（`NSStatusWindowLevel` 或更高整数值），并提供用户开关，避免默认遮挡系统 UI。
+- `with_taskbar(false)` 在 macOS 不产生 Dock 图标隐藏效果；是否出现在 Dock 由 `LSUIElement` 或运行时 `NSApp.setActivationPolicy(.accessory)` 决定。首版建议设为 accessory，仅通过菜单栏图标管理。
+- 无边框窗口在 macOS 默认仍可能参与「窗口切换」和 Mission Control，需要用 `NSWindow.collectionBehavior` 调整；这属于实测项。
+- `with_transparent(true)` + `clear_color` 透明可保留，但 macOS 的窗口圆角/阴影与 Windows 不同，皮肤绘制需做视觉验收。
+
+### 刘海定位
+
+- 用 `NSScreen.safeAreaInsets.top` 判断刘海区域；Apple 文档说明该值反映摄像头遮挡区域，macOS 12+ 可用。
+- 顶部停靠：有刘海时以摄像头区域为视觉中心，窗口内容避开 `safeAreaInsets`；无刘海或外接普通屏时退化为顶部居中胶囊。
+- 坐标换算：NSScreen 的 `frame` / `visibleFrame` 原点在左下角，winit 上报的窗口坐标是左上角系，必须集中在一个 `display_layout::macos` 模块里转换，禁止散落算术。
+- Retina：`backingScaleFactor` 通常为 2；现有 `island_size` 百分比与 `egui_pixels_per_point` 逻辑需要重新标定，避免字体和岛体大小翻倍。
+- 多屏：沿用「跟随主屏 / 指定显示器」设置项，用 `NSScreen.displayID` 或 `localizedName` 做稳定标识（与 Windows 的 display id 分开存储）。
+
+### 四边停靠取舍
+
+Windows 版四边停靠依赖任务栏自动隐藏、鼠标从屏幕边缘贴入展开。macOS 没有任务栏，Dock 默认在底部且可隐藏，左右侧边展开依赖 `CGEventTap` 全局鼠标钩子（需辅助功能权限）。首版建议：
+
+- 保留：**顶部、底部**停靠（顶部为刘海形态，底部在 Dock 之上）。
+- 首版关闭：**左侧、右侧**停靠；设置项显示为不可用并注明原因，而不是留一个点了没反应的开关。
+
+## 5. 媒体与控制
+
+Windows 版 `smtc.rs` 走 `GlobalSystemMediaTransportControlsSessionManager`，并对网易云、QQ 音乐、酷狗、汽水、波点做了进程/日志级私有适配（约 116 KB 代码）。
+
+macOS 没有对等的公开「全局正在播放」读取 API：
+
+- `MPNowPlayingInfoCenter` 是给**自己 App 播放的媒体**写入信息用的，不是读取其它 App 的通用接口。
+- 社区工具（如 `nowplaying-cli`）使用私有 `MediaRemote` 框架，系统升级即可能失效，不进入首版。
+- AppleScript / JXA 可以按具体 App 读取曲目信息：Music、Spotify 等提供脚本字典；网易云等部分播放器不提供。
+
+首版方案：
+
+1. 新增 `platform::macos::media::AppleScriptMedia`，按 bundle id / App 名匹配，轮询当前曲目标题、歌手、专辑、播放状态和时长，默认 1–2 秒一次，播放时才高频采样。
+2. 支持范围：**Apple Music（Music.app）、Spotify**，以及任何实现了标准 AppleScript 字典的播放器。其它播放器不显示为「已连接」。
+3. 控制：播放/暂停/上一首/下一首走 AppleScript `play`/`pause`/`next track`/`previous track`；**精确进度拖动与秒级进度回显首版不支持**。
+4. 歌词：沿用现有歌词搜索与展示逻辑，但「按歌曲 ID 找词」「按播放器日志校准时间轴」等 Windows 适配不迁移；时间轴误差比 Windows 版大，需在 UI 上如实呈现。
+5. 播放器音量：macOS 无公开的「单个 App 音量」控制 API，岛上音量条首版改为**系统输出音量**（CoreAudio），并明确标注。
+
+## 6. 系统能力与外围服务
+
+### 通知与消息提醒
+
+Windows 版通过任务栏闪动检测微信/QQ/企业微信/飞书/钉钉，并读取部分系统通知正文。macOS 没有公开的系统级通知监听接口，Apple 开发者论坛也确认无法合法地拦截其它 App 的通知；辅助功能 API 只能观察指定 App 的 AX 元素，不能等价替代且需要高权限。
+
+首版处理：**整块关闭**微信/QQ/企业微信/飞书/钉钉未读提醒与「读取通知正文」相关设置，见[不支持清单](UNSUPPORTED.md)。岛仔自己产生的提醒可以走 `UNUserNotificationCenter`，但那只是「自己发通知」，不是替代。
+
+### 系统性能
+
+| 指标 | 首版 | 依据 |
+| --- | --- | --- |
+| CPU 占用、内存、网络上下行、磁盘读写 | 适配 | `sysinfo` / `host_statistics` 等公开接口 |
+| 电池百分比与充电状态 | 适配 | IOKit 电源信息 |
+| CPU/GPU 温度、功耗、显存占用 | 不支持 | 无稳定公开 API，不读 SMC 私有接口 |
+
+性能页保留，但是把不支持的指标从可选列表里移除，避免显示 `--` 造成误解。
+
+### 蓝牙与无线设备
+
+Windows 版依赖 WinRT Bluetooth、HID 报告解析和独立的 `daozai-halo.exe`（WinUSB 采集 2.4G 接收器电量）。首版：
+
+- 蓝牙设备连接状态：可尝试 IOKit / CoreBluetooth 的公开能力，作为 M3 可选项。
+- **电量百分比、低电量提醒、2.4G 接收器兼容包首版不支持**；无线设备页在无可用数据时隐藏或显示明确的空态。
+
+### 剪贴板
+
+Windows 版用 `AddClipboardFormatListener` 做事件监听，还会读取 Windows 特有的「敏感内容不记录」标记。macOS 改用 `NSPasteboard.changeCount` 轮询（200–500 ms，仅在模块开启时运行），保留文字历史、固定与去重逻辑。敏感内容过滤：Windows 特有标记无法读取，首版用本地启发式（空内容、超长文本跳过），并在设置里说明差异。
+
+### 托盘 / 单实例 / 自启动 / 更新
+
+| 项 | Windows | macOS |
+| --- | --- | --- |
+| 托盘 | Shell_NotifyIcon + 自绘菜单 | `NSStatusItem` + `tray-icon`，菜单项保持「打开设置 / 检查更新 / 退出」；`tray-icon` 在 macOS 要求主线程创建并运行事件循环，需在 `main.rs` 里对接 |
+| 单实例 | 命名互斥体 + 唤起已有窗口 | 用户目录文件锁 + `NSWorkspace` 唤起已有 App |
+| 自启动 | 注册表 `Run` | `~/Library/LaunchAgents/com.daozai.island.plist`，用 `launchctl bootstrap/bootout` |
+| 更新 | 下载 EXE/MSI + PowerShell 静默安装 | 首版**只提示前往发布页手动下载 DMG**；不做自动替换运行中的 `.app`，避免签名/公证失效 |
+
+### 凭据与数据目录
+
+- 凭据统一走 `keyring::Entry`；macOS 用 Keychain。原先提示文字里的「Windows 凭据管理器」需要改成中性的「系统凭据存储」。
+- 数据目录改为 `~/Library/Application Support/Daozai/`；日志放 `~/Library/Logs/Daozai/`。首版不自动迁移 Windows 配置。
+
+## 7. 插件体系
+
+- **保留**：QuickJS 插件、WASM 插件、状态页、画布、额度来源、定时刷新、私有存储、`browser.open`、HTTPS 数据源授权。这些逻辑与平台无关。
+- **适配**：`apps.launch` 改为启动 `.app` / bundle id（不再接受 EXE/快捷方式）；凭据仍由 `keyring` 管理。
+- **不支持**：`appearance.material`（DirectComposition/WGSL GPU 材质）、`device.use`、`input.state`、`selection.read`、`codex.tasks`、`wireless.receivers`，以及依赖 WinUSB 的无线设备兼容包。插件清单校验时对 macOS 构建返回明确的能力不支持提示，不让用户装了以后没反应。
+
+## 8. 打包、签名与分发
+
+1. `cargo build --release --target aarch64-apple-darwin`。
+2. 打包脚本生成 `Daozai.app/Contents/{MacOS,Resources,Info.plist}`，写入 `LSUIElement=1`、`CFBundleIdentifier`、`CFBundleVersion`，`Resources` 放 `.icns` 与资源文件。
+3. 开发/验收：`codesign --force --deep --sign - Daozai.app`（ad-hoc），本机 `--no-quarantine` 运行。
+4. 发布：需要 Apple Developer Program 的 **Developer ID Application** 证书；开启 Hardened Runtime，签名并加安全时间戳，打包 DMG 后提交公证（notarization）， staple 票据。Apple 文档明确要求公证使用 Developer ID 签名且启用 Hardened Runtime。
+5. 首版不进 Mac App Store（沙盒会阻断大部分系统交互能力）。
+
+风险：如果暂时没有 Developer ID，DMG 下载用户会遇到 Gatekeeper 拦截，只能手动放行；这会影响发布节奏，需要提前决策。
+
+## 9. 测试策略
+
+- **单元测试**：`cargo test --target aarch64-apple-darwin`。现有 `ui_tests.rs` 体量很大，其中 Windows 断言要用 `#[cfg(windows)]` 包住；macOS 侧新增平台模块的纯逻辑测试（刘海位置换算、AppleScript 输出解析、LaunchAgent plist 生成、keyring key 命名）。
+- **回归录制**：`daozai-record`（`record` feature，软件光栅化输出 RGBA）不依赖真实窗口，可作为 macOS 与 Windows 的界面快照对比手段。
+- **手工验收**：按 [README 的验收口径](README.md#6-验收口径) 在 M4 真机逐项打勾；重点覆盖刘海/外接屏切换、锁屏唤醒、Retina 缩放、菜单栏遮挡、长跑内存。
+- **Windows 回归**：每次平台抽象层改动都要在 Windows 上 `cargo check --target x86_64-pc-windows-msvc` 并跑既有测试，防止搬迁时破坏原版。
+
+## 10. 风险与待决问题
+
+| 风险 / 问题 | 影响 | 建议 |
+| --- | --- | --- |
+| winit `AlwaysOnTop` 是否足以覆盖菜单栏与全屏 | 决定「灵动岛」观感是否成立 | M0 第一周用最小原型实测，必要时上 AppKit `NSWindow.level` |
+| 刘海机型窗口能否安全落在摄像头区域 | 外观与合规 | 用 `safeAreaInsets` 避让，不绘制到摄像头遮挡区 |
+| 缺少 Developer ID 证书 | 无法顺畅分发 | 提前确认账号；否则首版只提供源码/自签说明 |
+| `vendor/eframe` 等本地补丁在 macOS 下的行为 | 缩放与焦点异常 | 先跑 `cargo check --target aarch64-apple-darwin`，再逐项复核补丁的 `cfg(windows)` 边界 |
+| AppleScript 轮询的耗电与隐私提示 | 音乐页可用性 | 只在音乐页开启时轮询，降低频率；首次使用给出说明 |
+| `ui_tests.rs` 中 Windows 假设较多 | 测试无法通过 | 用 cfg 拆分，不重写共享 UI 测试 |
+| M4 上 Rosetta / x86 插件兼容 | 插件市场 | 首版只支持原生 arm64；WASM/JS 插件天然跨架构 |
+
+## 11. 参考资料
+
+- Apple：[NSWindow.level](https://developer.apple.com/documentation/appkit/nswindow/level)、[NSScreen.safeAreaInsets](https://developer.apple.com/documentation/appkit/nsscreen/safeareainsets)、[MPNowPlayingInfoCenter](https://developer.apple.com/documentation/mediaplayer/mpnowplayinginfocenter)
+- Apple：[分发前对 macOS 软件进行公证](https://developer.apple.com/cn/documentation/security/notarizing-macos-software-before-distribution)
+- Apple 开发者论坛：[当前没有公开 API 阻止窗口被截屏](https://developer.apple.com/forums/thread/792152)、[无法拦截其它 App 的系统通知](https://developer.apple.com/forums/)
+- crates.io：[keyring 3.4.0 平台 feature](https://docs.rs/crate/keyring/3.4.0)、[tray-icon](https://docs.rs/crate/tray-icon/^0.11)
