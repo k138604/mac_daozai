@@ -85,7 +85,7 @@ libc
 
 注意几点：
 
-- `keyring` 现在是 `[target.'cfg(windows)'.dependencies]` 里的 `windows-native`。macOS 需要 `apple-native`，通过 Keychain 存取；`keyring` 3.x 文档明确支持 `features = ["apple-native", "windows-native"]` 并存，可考虑合并到公共依赖并按平台开 feature，减少 `mail.rs` / `calendar.rs` / `api_quota.rs` 等处的改动。
+- ~~`keyring` 只在 Windows 依赖段~~ **M2 已实现**：公共依赖声明 `keyring`，macOS 段开 `apple-native`、Windows 段开 `windows-native`。Cargo 按 target 分别解析，feature 不会跨平台合并。Windows 行为不变。
 - `imap` / `imap-proto` 已 vendor 且是纯 Rust，可跨平台上移出 Windows-only 段；`ureq` 的 `native-tls` 在 macOS 走 Security.framework，Windows 走 Schannel，保留现状即可。
 - `wgpu` 在 macOS 需要 `metal` 后端；`sdk-material` feature 目前强制启用 Windows DirectX/DXGI feature，**在 macOS 构建时不要启用**，GPU 材质插件首版不支持。
 - `vendor/eframe`、`vendor/egui`、`vendor/egui-winit`、`vendor/wgpu-hal` 是带补丁的本地副本。补丁集中在 WGL、DirectComposition、DX12 和缩放；需要在 macOS 构建时确认这些 `cfg(windows)` 代码不被误编译，并复核 `vendor/eframe/src/lib.rs` 里「只缩放主窗口」的补丁是否影响 macOS 下的设置/邮件窗口。
@@ -186,6 +186,20 @@ cargo test   --target aarch64-apple-darwin
 
 `DAOZAI_MAC_DEBUG=1` 可逐帧输出命中区、光标、窗口原点和展开状态，`M0_FAKE_SAFE_TOP` 可在无刘海机型注入安全区高度复现避让算法。这两个环境变量只用于诊断，不影响正常启动。
 
+### M2 凭据与内容页实测（2026-12-09，M4 Mac mini）
+
+M2 目标是让依赖凭据的内容页（邮箱、日历、AI 额度、天气）在 macOS 上真正可用，而不是保留点了没反应的假入口。
+
+| 项目 | 改动 | 验证结果 |
+| --- | --- | --- |
+| 凭据后端 | 新增 `src/platform_credentials.rs`，生产走 keyring，测试走进程内共享内存表 | 六处业务模块统一接入；`cargo check --lib --bin daozai` 通过 |
+| macOS 钥匙串 | `keyring` 按 target 声明：macOS `apple-native`、Windows `windows-native` | 邮箱凭据测试在 macOS 目标通过，实际写入未报错 |
+| 测试隔离 | 凭据封装在 `cfg(test)` 下用内存表，避免无头环境 `Operation not permitted` | 全量串行 `cargo test --lib -- --test-threads=1`：1249 通过 / 0 失败 |
+| 提示文案 | `locale::credential_store()` 按语言和系统返回凭据库名称 | 设置页不再出现「Windows 凭据管理器」误导文案 |
+| 字体断言 | 设置页对齐测试在 macOS 用 galley 排版起点比较；Windows 仍用字形视觉边界 | 修正了我此前引入的跨平台回归；基线（改动前）该用例在 macOS 通过 |
+
+`cargo test --lib` 并行模式下 `music_volume::tests::stuck_audio_driver_does_not_block_song_sampling` 偶发超时：该用例向全局工作线程提交 10 秒占位任务并只等 2 秒，测试并发时会与其他用例争抢线程。单跑与串行全量均稳定，属于既有的测试时序脆弱性，非本次改动引入。
+
 ### 刘海定位
 
 - 用 `NSScreen.safeAreaInsets.top` 判断刘海区域；Apple 文档说明该值反映摄像头遮挡区域，macOS 12+ 可用。
@@ -257,9 +271,12 @@ Windows 版用 `AddClipboardFormatListener` 做事件监听，还会读取 Windo
 | 自启动 | 注册表 `Run` | `~/Library/LaunchAgents/com.daozai.island.plist`，用 `launchctl bootstrap/bootout` |
 | 更新 | 下载 EXE/MSI + PowerShell 静默安装 | 首版**只提示前往发布页手动下载 DMG**；不做自动替换运行中的 `.app`，避免签名/公证失效 |
 
-### 凭据与数据目录
+### 凭据与数据目录（M2 已实现）
 
-- 凭据统一走 `keyring::Entry`；macOS 用 Keychain。原先提示文字里的「Windows 凭据管理器」需要改成中性的「系统凭据存储」。
+- 凭据统一经 `src/platform_credentials.rs` 薄封装：生产环境用 `keyring::Entry`（Windows 凭据管理器 / macOS 钥匙串），测试环境换成进程内共享内存表。这样单元测试不依赖无头机器上的钥匙串权限，同时保留 save→load→delete 语义。
+- 邮箱、日历、API 额度、DeepSeek、Grok、和风天气六处凭据已全部走该封装，键名与服务名保持与 Windows 版一致，便于后续按需迁移。
+- 用户可见文案改为平台自适应：`locale::credential_store()` 按当前语言和系统返回「系统钥匙串 / the system Keychain」或「Windows 凭据管理器 / Windows Credential Manager」。
+- `keyring` 的 mock 后端没有跨 `Entry` 持久性，不适合验证 save→load；因此采用自己的内存表而非官方 mock。
 - 数据目录改为 `~/Library/Application Support/Daozai/`；日志放 `~/Library/Logs/Daozai/`。首版不自动迁移 Windows 配置。
 
 ## 7. 插件体系

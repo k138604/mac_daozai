@@ -73,7 +73,7 @@
 | QQ / 163 / 126 / 腾讯企业邮 / iCloud / Gmail / 自定义 IMAP | **保留** | 账号配置保留 | `mail.rs` |
 | 验证码识别、高亮、自动隐藏 | **保留** | 纯逻辑 | `otp.rs`, `mail.rs` |
 | 验证码避让时横幅弹出 | **降级** | 依赖窗口避让逻辑，避让首版关闭 | `app.rs` |
-| 凭据存储 | **适配** | Windows 凭据管理器 → Keychain | `mail.rs`, `keyring` |
+| 凭据存储 | **适配 ✅ 已实现** | 统一走 `platform_credentials`，Windows 凭据管理器 → macOS 钥匙串 | `platform_credentials.rs`, `mail.rs` |
 | Gmail「使用 Windows 手动代理」 | **不支持** | Windows 系统代理专有 | `mail_proxy.rs` |
 
 ### AI 额度
@@ -95,7 +95,7 @@
 | 农历与节气 | **保留** | 纯逻辑 | `lunar_calendar.rs` |
 | 飞书 / 钉钉 / 企业微信 / iCloud / CalDAV / Exchange ActiveSync | **适配** | CalDAV 与 .ics 优先；各厂商专有发现逻辑需逐个验收 | `calendar.rs` |
 | 邮件邀请合并 | **保留** | 依赖邮箱模块，已保留 | `mail.rs` |
-| 凭据存储 | **适配** | → Keychain | `calendar.rs` |
+| 凭据存储 | **适配 ✅ 已实现** | `platform_credentials` → macOS 钥匙串 | `calendar.rs` |
 
 ### 天气
 
@@ -103,7 +103,7 @@
 | --- | --- | --- | --- |
 | Open-Meteo 实况与七日预报、缓存 | **保留** | 纯网络 + 本地缓存 | `weather.rs`, `weather_ui.rs` |
 | 自动定位、城市搜索、多城市 | **保留** | 网络定位逻辑通用 | `weather.rs` |
-| 和风天气自备 Key | **适配** | Key 存 Keychain；配置文案去掉「Windows 凭据管理器」 | `qweather.rs` |
+| 和风天气自备 Key | **适配 ✅ 已实现** | Key 存 `platform_credentials` → 钥匙串；配置文案按平台自适应 | `qweather.rs`, `locale.rs` |
 | 常驻天气图标与温度 | **保留** | 纯 UI | `bar_layout.rs` |
 
 ### 系统性能

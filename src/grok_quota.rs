@@ -1,5 +1,5 @@
 //! Grok Bot 周额度。凭据与接口映射参考 ai-usagebar，浏览器授权参考 gbu。
-//! 原客户端登录文件只读；独立授权保存在 Windows 凭据管理器。
+//! 原客户端登录文件只读；独立授权保存在系统凭据管理器（Windows 凭据管理器 / macOS 钥匙串）。
 use super::{Account,Snapshot,Window};
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD,Engine};
 use ring::{digest,rand::{SecureRandom,SystemRandom}};
@@ -81,30 +81,25 @@ fn native_session(account:&Account)->Result<Session,String>{
     if slot_of(&token)?!=slot{return Err("Grok Bot 账号已变化，请重新识别账号".into());}
     Ok(Session{token,refresh:None})
 }
-#[cfg(windows)]
-fn credential(slot:&str)->Result<keyring::Entry,String>{
+/// 浏览器连接得到的登录凭据进系统凭据管理器（Windows 凭据管理器 / macOS 钥匙串）。
+const CREDENTIAL_SERVICE: &str = "Daozai.GrokBot";
+fn valid_slot(slot:&str)->Result<(),String>{
     if slot.len()!=64 || !slot.bytes().all(|b|b.is_ascii_hexdigit()){return Err(LOGIN_ERROR.into());}
-    keyring::Entry::new("Daozai.GrokBot",slot).map_err(|_|"无法打开 Windows 凭据管理器".into())
+    Ok(())
 }
-#[cfg(windows)]
 fn save_session(slot:&str,value:&Session)->Result<(),String>{
+    valid_slot(slot)?;
     if slot_of(&value.token)?!=slot{return Err("登录账号不一致，请重新连接".into());}
-    credential(slot)?.set_password(&json!({"accessToken":value.token,"refreshToken":value.refresh}).to_string()).map_err(|_|"无法安全保存登录，请检查 Windows 凭据管理器".into())
+    crate::platform_credentials::write(CREDENTIAL_SERVICE,slot,&json!({"accessToken":value.token,"refreshToken":value.refresh}).to_string()).map_err(|_|"无法安全保存登录，请检查系统凭据管理器".into())
 }
-#[cfg(not(windows))]
-fn save_session(_slot:&str,_value:&Session)->Result<(),String>{Err("当前系统暂不支持安全保存 Grok Bot 登录".into())}
-#[cfg(windows)]
 fn stored_session(slot:&str)->Result<Session,String>{
-    let raw=credential(slot)?.get_password().map_err(|_|LOGIN_ERROR)?;
+    valid_slot(slot)?;
+    let raw=crate::platform_credentials::read(CREDENTIAL_SERVICE,slot).map_err(|_|LOGIN_ERROR)?;
     let value:Value=serde_json::from_str(&raw).map_err(|_|LOGIN_ERROR)?;let session=session(&value)?;
     if slot_of(&session.token)?!=slot{return Err(LOGIN_ERROR.into());}Ok(session)
 }
-#[cfg(not(windows))]
-fn stored_session(_slot:&str)->Result<Session,String>{Err(LOGIN_ERROR.into())}
 pub fn forget(account:&Account){
-    #[cfg(windows)]
-    if account.source.as_os_str().is_empty(){if let Some(slot)=&account.slot{if let Ok(entry)=credential(slot){let _=entry.delete_credential();}}}
-    #[cfg(not(windows))] let _=account;
+    if account.source.as_os_str().is_empty(){if let Some(slot)=&account.slot{crate::platform_credentials::remove(CREDENTIAL_SERVICE,slot);}}
 }
 
 fn read_json(response:ureq::Response)->Result<Value,String>{

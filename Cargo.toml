@@ -86,6 +86,8 @@ objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSVi
 objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
 tray-icon = "0.28"
 fs2 = "0.4"
+# 邮件 / 日历 / AI 额度 / 天气的密钥在 macOS 上落进系统钥匙串。
+keyring = { version = "3", features = ["apple-native"] }
 
 [target.'cfg(windows)'.dependencies]
 bytemuck = { version = "1", features = ["derive"], optional = true }

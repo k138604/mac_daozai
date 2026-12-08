@@ -1,5 +1,21 @@
 //! 岛仔的界面语言，在窗口和托盘线程间共享。
 
+/// 各平台安全凭据存放位置的用户可见名称，用于设置页提示。
+#[cfg(windows)]
+pub const CREDENTIAL_STORE: &str = "Windows 凭据管理器";
+#[cfg(not(windows))]
+pub const CREDENTIAL_STORE: &str = "系统钥匙串";
+/// 英文界面使用的同一名称。
+#[cfg(windows)]
+pub const CREDENTIAL_STORE_EN: &str = "Windows Credential Manager";
+#[cfg(not(windows))]
+pub const CREDENTIAL_STORE_EN: &str = "the system Keychain";
+
+/// 按当前界面语言返回凭据库名称。
+pub fn credential_store() -> &'static str {
+    if is_english() { CREDENTIAL_STORE_EN } else { CREDENTIAL_STORE }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Language {
     #[default]

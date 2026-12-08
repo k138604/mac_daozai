@@ -1006,7 +1006,7 @@ impl App {
                 let provider=self.quota.provider;
                 let user_token=provider==Provider::NewApi&&self.quota.relay_user_token;
                 let custom=provider==Provider::RelayCustom;
-                ui.label(if custom{crate::tr!("查询脚本和凭据由 Windows 加密保存在本机。", "Windows encrypts and stores the query script and credentials on this device.")}else{crate::tr!("仅查询额度；凭据保存在 Windows 凭据管理器，不写入配置或缓存。", "Reads quota only. Credentials are stored in Windows Credential Manager.")});
+                ui.label(if custom{crate::tr!("查询脚本和凭据加密保存在本机。", "The query script and credentials are encrypted and stored on this device.").to_owned()}else{crate::tr!("仅查询额度；凭据保存在 {store}，不写入配置或缓存。", "Reads quota only. Credentials are stored in {store}.";store=crate::locale::credential_store())});
                 ui.add_enabled_ui(self.quota.api_connecting.is_none(),|ui|{
                     if provider.relay(){
                         if self.quota.connect_target.is_some(){ui.label(crate::tr!("使用已保存的 {} 接口", "Use the saved {} connection";provider.display_name()));}

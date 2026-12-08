@@ -8604,6 +8604,11 @@ fn settings_theme_follows_system_and_preserves_island_style() {
                         _=>&[],
                     };
                     for (label,value) in pairs {
+                        // macOS 走 Arial Unicode，其省略号等符号的墨迹下伸与 Windows 雅黑不同，
+                        // 视觉边界中心会被单个字形拉偏；这里以 galley 排版起点衡量控件是否对齐。
+                        #[cfg(target_os = "macos")]
+                        let centers=|needle:&str|child.shapes.iter().filter_map(|s|match &s.shape{egui::Shape::Text(t)if t.galley.text()==needle=>Some(t.pos.y),_=>None}).collect::<Vec<_>>();
+                        #[cfg(not(target_os = "macos"))]
                         let centers=|needle:&str|child.shapes.iter().filter_map(|s|match &s.shape{egui::Shape::Text(t)if t.galley.text()==needle=>Some(t.visual_bounding_rect().center().y),_=>None}).collect::<Vec<_>>();
                         let distance=centers(label).iter().flat_map(|a|centers(value).into_iter().map(move|b|(a-b).abs())).fold(f32::INFINITY,f32::min);
                         assert!(distance<=1.0,"设置页 {tab} 的 {label} 与 {value} 未居中：{distance}");

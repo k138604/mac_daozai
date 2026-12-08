@@ -21,6 +21,7 @@ mod plugin_notice_ui;
 #[cfg(all(windows, feature = "sdk-js"))]
 mod codex_live_ui;
 pub mod poll_clock;
+pub mod platform_credentials;
 pub mod resources;
 pub mod anim;
 pub mod oled_shift;

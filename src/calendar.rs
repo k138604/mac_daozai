@@ -3,7 +3,7 @@
 //! `PROPFIND` 找日历（uuid），`REPORT calendar-query` 分别查询提醒窗口与所选月份，
 //! CalDAV 支持 Basic 和 Digest 认证。企业微信使用 FolderSync / Sync，并复用 VEVENT 解析。
 //!
-//! 硬约束：只读；凭据只进 Windows 凭据管理器（`keyring`，和邮件同一套库），
+//! 硬约束：只读；凭据只进系统凭据管理器（Windows 凭据管理器 / macOS 钥匙串，和邮件同一套封装），
 //! 配置文件里只有平台、用户名、日历地址；不落盘正文、不进日志。
 
 mod digest;
@@ -293,41 +293,26 @@ pub fn forget_config() -> Result<(), String> {
 
 // ---------------------------------------------------------------- 凭据
 
-#[cfg(windows)]
+/// 凭据进系统凭据管理器（Windows 凭据管理器 / macOS 钥匙串）；键是「平台:用户名」，值是密码。
+/// keyring 在两端 API 一致，平台差异由 Cargo 的 target feature 吸收，这里无需 cfg 分支。
 pub mod secrets {
-    /// 凭据只进 Windows 凭据管理器；键是「平台:用户名」，值是密码。
     pub fn save(cfg: &super::Config, password: &str) -> Result<(), String> {
-        let entry = keyring::Entry::new(super::SERVICE, &name(cfg))
-            .map_err(|e| crate::tr!("凭据管理器不可用：{e}", "Credential Manager unavailable: {e}";))?;
-        entry.set_password(password).map_err(|e| crate::tr!("保存密码失败：{e}", "Could not save the password: {e}";))
+        crate::platform_credentials::write(super::SERVICE, &name(cfg), password)
+            .map_err(|e| crate::tr!("保存密码失败：{e}", "Could not save the password: {e}";))
     }
 
     pub fn load(cfg: &super::Config) -> Result<String, String> {
-        let entry = keyring::Entry::new(super::SERVICE, &name(cfg))
-            .map_err(|e| crate::tr!("凭据管理器不可用：{e}", "Credential Manager unavailable: {e}";))?;
-        entry.get_password().map_err(|_| crate::tr!("没有保存密码", "No saved password").to_string())
+        crate::platform_credentials::read(super::SERVICE, &name(cfg))
+            .map_err(|_| crate::tr!("没有保存密码", "No saved password").to_string())
     }
 
     pub fn delete(cfg: &super::Config) {
-        if let Ok(entry) = keyring::Entry::new(super::SERVICE, &name(cfg)) {
-            let _ = entry.delete_credential();
-        }
+        crate::platform_credentials::remove(super::SERVICE, &name(cfg));
     }
 
     fn name(cfg: &super::Config) -> String {
         format!("{}:{}", cfg.provider.key(), cfg.username.trim().to_ascii_lowercase())
     }
-}
-
-#[cfg(not(windows))]
-pub mod secrets {
-    pub fn save(_cfg: &super::Config, _password: &str) -> Result<(), String> {
-        Err(crate::tr!("仅 Windows 支持凭据管理器", "Credential Manager is available on Windows").into())
-    }
-    pub fn load(_cfg: &super::Config) -> Result<String, String> {
-        Err(crate::tr!("仅 Windows 支持凭据管理器", "Credential Manager is available on Windows").into())
-    }
-    pub fn delete(_cfg: &super::Config) {}
 }
 
 // ---------------------------------------------------------------- 粘贴拆分
