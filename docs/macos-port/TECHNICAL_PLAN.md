@@ -86,7 +86,7 @@ libc
 注意几点：
 
 - ~~`keyring` 只在 Windows 依赖段~~ **M2 已实现**：公共依赖声明 `keyring`，macOS 段开 `apple-native`、Windows 段开 `windows-native`。Cargo 按 target 分别解析，feature 不会跨平台合并。Windows 行为不变。
-- `imap` / `imap-proto` 已 vendor 且是纯 Rust，可跨平台上移出 Windows-only 段；`ureq` 的 `native-tls` 在 macOS 走 Security.framework，Windows 走 Schannel，保留现状即可。
+- `imap` / `imap-proto` 已 vendor 且是纯 Rust，M2 已移出 Windows-only 段，与 macOS 共用同一份实现；`ureq` 的 `native-tls` 在 macOS 走 Security.framework，Windows 走 Schannel，保留现状即可。
 - `wgpu` 在 macOS 需要 `metal` 后端；`sdk-material` feature 目前强制启用 Windows DirectX/DXGI feature，**在 macOS 构建时不要启用**，GPU 材质插件首版不支持。
 - `vendor/eframe`、`vendor/egui`、`vendor/egui-winit`、`vendor/wgpu-hal` 是带补丁的本地副本。补丁集中在 WGL、DirectComposition、DX12 和缩放；需要在 macOS 构建时确认这些 `cfg(windows)` 代码不被误编译，并复核 `vendor/eframe/src/lib.rs` 里「只缩放主窗口」的补丁是否影响 macOS 下的设置/邮件窗口。
 
@@ -194,9 +194,11 @@ M2 目标是让依赖凭据的内容页（邮箱、日历、AI 额度、天气�
 | --- | --- | --- |
 | 凭据后端 | 新增 `src/platform_credentials.rs`，生产走 keyring，测试走进程内共享内存表 | 六处业务模块统一接入；`cargo check --lib --bin daozai` 通过 |
 | macOS 钥匙串 | `keyring` 按 target 声明：macOS `apple-native`、Windows `windows-native` | 邮箱凭据测试在 macOS 目标通过，实际写入未报错 |
-| 测试隔离 | 凭据封装在 `cfg(test)` 下用内存表，避免无头环境 `Operation not permitted` | 全量串行 `cargo test --lib -- --test-threads=1`：1249 通过 / 0 失败 |
+| 测试隔离 | 凭据封装在 `cfg(test)` 下用内存表，避免无头环境 `Operation not permitted` | 全量串行 `cargo test --target aarch64-apple-darwin --lib -- --test-threads=1`：1287 通过 / 0 失败（邮件服务启用后较此前 +38） |
 | 提示文案 | `locale::credential_store()` 按语言和系统返回凭据库名称 | 设置页不再出现「Windows 凭据管理器」误导文案 |
 | 字体断言 | 设置页对齐测试在 macOS 用 galley 排版起点比较；Windows 仍用字形视觉边界 | 修正了我此前引入的跨平台回归；基线（改动前）该用例在 macOS 通过 |
+| 邮件服务 | `mail.rs` 的 `net` / `service`、`mail_fetch.rs`、`mail_proxy.rs`、`mail_manage.rs` 的条件编译从 `cfg(windows)` 改为 `cfg(any(windows, target_os="macos"))`；其余平台保留空实现 | 邮件定向测试 136 项通过，含 IDLE 收信与冷却期新邮件用例；邮箱页不再是假入口 |
+| 系统代理 | `quota::system_proxy()` 在 macOS 用 `scutil --proxy` 读取 HTTP/HTTPS 代理；Gmail 代理开关文案按平台区分 | 代理路由既有测试在 macOS 目标通过，不再出现「Windows 代理」误导提示 |
 
 `cargo test --lib` 并行模式下 `music_volume::tests::stuck_audio_driver_does_not_block_song_sampling` 偶发超时：该用例向全局工作线程提交 10 秒占位任务并只等 2 秒，测试并发时会与其他用例争抢线程。单跑与串行全量均稳定，属于既有的测试时序脆弱性，非本次改动引入。
 

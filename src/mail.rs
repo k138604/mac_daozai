@@ -8,13 +8,14 @@
 //! 正文只在内存里解析，不落盘、不缓存。
 
 use std::collections::HashMap;
-#[cfg(windows)]
+// 邮件协议层是纯 Rust 的 IMAP + native-tls 实现，Windows 与 macOS 都可用。
+#[cfg(any(windows, target_os = "macos"))]
 #[path="mail_fetch.rs"]
 pub(crate) mod fetch;
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 #[path="mail_proxy.rs"]
 mod mail_proxy;
-#[cfg(all(test, windows))]
+#[cfg(all(test, any(windows, target_os = "macos")))]
 #[path="mail_proxy_routing_tests.rs"]
 mod proxy_routing_tests;
 
@@ -642,7 +643,7 @@ pub mod secrets {
 
 // ---------------------------------------------------------------- 收信服务
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod net {
     //! TLS 连接 + 163/126 的 pre-login `ID` 握手。
     //!
@@ -863,7 +864,7 @@ pub(crate) mod net {
     }
 }
 
-#[cfg(windows)]
+#[cfg(any(windows, target_os = "macos"))]
 mod service {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1542,7 +1543,8 @@ mod service {
     }
 }
 
-#[cfg(not(windows))]
+// 其他平台仍保留空实现，避免误连 reco 或给出假数据。
+#[cfg(not(any(windows, target_os = "macos")))]
 mod service {
     use super::*;
 

@@ -10,11 +10,21 @@ pub(super) fn connect(host: &str, port: u16, use_windows_proxy: bool) -> Result<
     if !use_windows_proxy {
         return connect_tcp((host, port)).map_err(|error| crate::tr!("无法连接 {host}：{error}", "Could not connect to {host}: {error}";));
     }
-    let proxy = windows_proxy().ok_or(crate::tr!("未检测到可用的 Windows 手动 HTTP 代理，请检查系统代理设置", "No manual HTTP proxy was found. Check your Windows proxy settings."))?;
+    let proxy = system_proxy().ok_or(proxy_hint())?;
     connect_via_proxy(host, port, &proxy, PROXY_HANDSHAKE_TIMEOUT)
 }
 
-fn windows_proxy() -> Option<String> {
+/// 代理未配置时的提示按平台区分，避免 macOS 上出现 Windows 字样。
+#[cfg(windows)]
+fn proxy_hint() -> &'static str {
+    crate::tr!("未检测到可用的 Windows 手动 HTTP 代理，请检查系统代理设置", "No manual HTTP proxy was found. Check your Windows proxy settings.")
+}
+#[cfg(target_os = "macos")]
+fn proxy_hint() -> &'static str {
+    crate::tr!("未检测到可用的 macOS 系统 HTTP 代理，请在系统设置 → 网络中检查代理配置", "No macOS system HTTP proxy was found. Check Network → Proxies in System Settings.")
+}
+
+fn system_proxy() -> Option<String> {
     #[cfg(test)]
     if let Some(proxy) = super::proxy_routing_tests::test_proxy() {
         return Some(proxy);

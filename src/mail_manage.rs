@@ -11,7 +11,8 @@ pub struct Snapshot{pub validity:u32,pub entries:Vec<(u32,bool)>,pub items:Vec<I
 #[derive(Clone,Debug,PartialEq,Eq)]
 pub struct Completed{pub request:Request,pub result:Result<Snapshot,String>}
 
-#[cfg(windows)]
+// 邮件整理协议同样是纯 Rust IMAP 实现，Windows 与 macOS 共用。
+#[cfg(any(windows, target_os = "macos"))]
 mod protocol{
     use super::*;
     use std::io::{Read,Write};
@@ -164,7 +165,8 @@ mod protocol{
         }
     }
 }
-#[cfg(windows)]pub fn start()->(std::sync::mpsc::Sender<Request>,std::sync::mpsc::Receiver<Completed>){
+#[cfg(any(windows, target_os = "macos"))]
+pub fn start()->(std::sync::mpsc::Sender<Request>,std::sync::mpsc::Receiver<Completed>){
     let(tx,rx)=std::sync::mpsc::channel::<Request>();let(done,out)=std::sync::mpsc::channel();
     std::thread::spawn(move||while let Ok(request)=rx.recv(){let result=protocol::run(&request);let _=done.send(Completed{request,result});});(tx,out)
 }

@@ -573,7 +573,33 @@ fn http_agent_with_connect_timeout(timeout:Duration)->ureq::Agent{
     if let Some(proxy)=proxy.and_then(|s|ureq::Proxy::new(s).ok()){builder=builder.proxy(proxy);}
     builder.build()
 }
-#[cfg(not(windows))] pub(crate) fn system_proxy()->Option<String>{None}
+/// macOS 系统代理：读取「系统设置 → 网络 → 代理」里的 HTTP/HTTPS 代理。
+/// `scutil` 是系统自带命令，不需要额外依赖或辅助功能权限。
+#[cfg(target_os = "macos")]
+pub(crate) fn system_proxy()->Option<String>{
+    use std::process::Command;
+    let output=Command::new("scutil").arg("--proxy").output().ok()?;
+    if !output.status.success(){return None;}
+    let text=String::from_utf8_lossy(&output.stdout);
+    // scutil 输出形如：`  HTTPSEnable : 1` / `  HTTPSProxy : 127.0.0.1` / `  HTTPSPort : 7890`。
+    let field=|name:&str|->Option<String>{
+        text.lines().find_map(|line|{
+            let rest=line.trim().strip_prefix(name)?.trim_start();
+            let rest=rest.strip_prefix(':')?.trim_start();
+            if rest.is_empty(){None}else{Some(rest.to_string())}
+        })
+    };
+    let enabled=|name:&str| field(name).as_deref()==Some("1");
+    let (host,port)=if enabled("HTTPSEnable"){
+        (field("HTTPSProxy"),field("HTTPSPort").unwrap_or_else(||"80".into()))
+    }else if enabled("HTTPEnable"){
+        (field("HTTPProxy"),field("HTTPPort").unwrap_or_else(||"80".into()))
+    }else{return None;};
+    let host=host?;
+    if host.is_empty(){return None;}
+    Some(if host.contains("://"){host}else{format!("http://{host}:{port}")})
+}
+#[cfg(not(any(windows, target_os = "macos")))] pub(crate) fn system_proxy()->Option<String>{None}
 #[cfg(windows)] pub(crate) fn system_proxy()->Option<String>{
     use windows::{core::w,Win32::System::Registry::{RegGetValueW,HKEY_CURRENT_USER,RRF_RT_REG_DWORD,RRF_RT_REG_SZ}};
     let key=w!("Software\\Microsoft\\Windows\\CurrentVersion\\Internet Settings");let mut enabled=0u32;let mut size=4u32;

@@ -88,6 +88,10 @@ tray-icon = "0.28"
 fs2 = "0.4"
 # 邮件 / 日历 / AI 额度 / 天气的密钥在 macOS 上落进系统钥匙串。
 keyring = { version = "3", features = ["apple-native"] }
+# 邮件 IMAP 协议层是纯 Rust 实现，native-tls 在 macOS 走 Security.framework。
+imap = "2.4"
+imap-proto = "0.10.2"
+native-tls = "0.2"
 
 [target.'cfg(windows)'.dependencies]
 bytemuck = { version = "1", features = ["derive"], optional = true }
