@@ -141,6 +141,24 @@ cargo test   --target aarch64-apple-darwin
 2. **egui 默认字体不含中文字形**，原型中的中文全部显示为方框。正式版必须注册中文字体（系统 PingFang 或随包 Noto Sans SC），列为 M1 阻塞项。
 3. **本机是 Mac mini M4 + 5K 外接屏，没有物理刘海**，因此摄像头遮挡、全屏 App 之上的表现仍需在带刘海的 MacBook Pro 上复核。截图链路上 `CGWindowListCreateImage` 在 macOS 15 已废弃，改用 `screencapture -l <window-id>` 或 ScreenCaptureKit。
 
+### M1 外壳能力实测（2026-12-08，同一台 M4）
+
+原型仍在 `tools/macos-shell-proto`，`--probe` 已扩展到 M1 能力；下列结论全部来自目标机实跑。
+
+| 能力 | 实测结果 | 正式版决策 |
+| --- | --- | --- |
+| 中文字体 | 加载 `/System/Library/Fonts/Supplemental/Arial Unicode.ttf`（22 MB 真 TTF）作为 Proportional / Monospace 后备字体，截图确认中文正常显示，不再是方框 | 采用「系统字体优先 + 随包 Noto Sans SC 子集兜底」；不能在 egui 初始化后再注册，否则字形已缓存 |
+| 菜单栏图标 | `tray-icon` 0.28 在 macOS 上成功创建 `NSStatusItem`，菜单含「打开设置 / 退出」，事件可从 `MenuEvent::receiver()` 每帧读取 | 正式版沿用；必须在事件循环启动后创建，并保持 `TrayIcon` 实例存活 |
+| 单实例 | 数据目录下 `instance.lock` 用 `fs2::try_lock_exclusive` 抢占；第一个实例持锁时，第二个实例的探针读到 `locked=false` 并报错 | 正式版要在拿锁失败时**直接退出并唤起已有窗口**，原型目前只打印警告 |
+| 数据目录 | `dirs::data_dir()` 在 macOS 解析为 `~/Library/Application Support/`，附加应用标识后路径正确 | 正式版用 `Daozai` 作为目录名，不迁移 Windows 配置 |
+| 开机自启 | 生成了 482 字节的 LaunchAgent plist，含 Label、ProgramArguments、RunAtLoad、KeepAlive | 探针**只生成不安装**；落点是 `~/Library/LaunchAgents/<id>.plist`，实际启用需用户确认后调用 `launchctl bootstrap`，关闭用 `bootout` |
+
+三个限制：
+
+1. 本机菜单栏不在截图链路里，托盘图标只做了程序级验证（`TRAY_READY true`），视觉位置仍需在日常桌面会话里确认。
+2. 原型固定 82 pt 高度时底部「退出」按钮被裁掉一点，正式版按内容自适应高度。
+3. **M1 尚未接入主工程**：渲染兜底、四边停靠、收起/展开交互仍是待办，产品代码保持未改动。
+
 ### 刘海定位
 
 - 用 `NSScreen.safeAreaInsets.top` 判断刘海区域；Apple 文档说明该值反映摄像头遮挡区域，macOS 12+ 可用。
@@ -208,7 +226,7 @@ Windows 版用 `AddClipboardFormatListener` 做事件监听，还会读取 Windo
 | 项 | Windows | macOS |
 | --- | --- | --- |
 | 托盘 | Shell_NotifyIcon + 自绘菜单 | `NSStatusItem` + `tray-icon`，菜单项保持「打开设置 / 检查更新 / 退出」；`tray-icon` 在 macOS 要求主线程创建并运行事件循环，需在 `main.rs` 里对接 |
-| 单实例 | 命名互斥体 + 唤起已有窗口 | 用户目录文件锁 + `NSWorkspace` 唤起已有 App |
+| 单实例 | 命名互斥体 + 唤起已有窗口 | 用户目录文件锁（M1 已验证）+ `NSWorkspace` 唤起已有 App（未做） |
 | 自启动 | 注册表 `Run` | `~/Library/LaunchAgents/com.daozai.island.plist`，用 `launchctl bootstrap/bootout` |
 | 更新 | 下载 EXE/MSI + PowerShell 静默安装 | 首版**只提示前往发布页手动下载 DMG**；不做自动替换运行中的 `.app`，避免签名/公证失效 |
 
