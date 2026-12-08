@@ -18,7 +18,7 @@
 | --- | --- | --- | --- | --- |
 | 刘海 / 胶囊两种形态 | 刘海形与胶囊形 | **适配** | 刘海形态按 `NSScreen.safeAreaInsets` 避让摄像头；无刘海屏退化为胶囊 | `bar_layout.rs`, `display_layout.rs` |
 | 五款皮肤 | 经典黑、奶油、毛玻璃浅/深、悬浮云 | **保留** | 纯 egui 绘制；毛玻璃在 macOS 需重新取色验收 | `theme.rs`, `glass.rs`, `skin_paint.rs` |
-| 四边停靠 | 上/下/左/右 | **降级** | 保留顶部与底部；左右侧停靠首版关闭（需全局鼠标钩子） | `model::Dock`, `native.rs` |
+| 四边停靠 | 上/下/左/右 | **降级 ✅ 顶部/底部已集成** | 顶部与底部已接入 `macos_shell.rs`；左右侧停靠首版关闭（需全局鼠标钩子） | `model::Dock`, `macos_shell.rs` |
 | 岛体大小 80%–140%、位置拖动 | 支持 | **适配** | Retina 点/像素换算需重新标定 | `bar_layout.rs`, `display_layout.rs` |
 | 鼠标靠近展开、移开收起 | 支持 | **适配** | AppKit 命中区域与 `ignoresMouseEvents` 重做 | `native.rs`, `input.rs` |
 | 滚轮翻页、页面箭头 | 支持 | **保留** | 纯 egui 交互 | `app.rs`, `pages.rs` |
@@ -139,9 +139,9 @@
 
 | 能力 | macOS 首版 | 处理说明 | 主要模块 |
 | --- | --- | --- | --- |
-| 菜单栏图标与右键菜单 | **适配** | `NSStatusItem` + `tray-icon` | `tray.rs` |
-| 开机自启 | **适配** | LaunchAgent plist 替代注册表 | `tray.rs`, `model.rs` |
-| 单实例与唤起已有窗口 | **适配** | 文件锁 + `NSWorkspace` | `tray.rs`, `main.rs` |
+| 菜单栏图标与右键菜单 | **适配 ✅ 已集成** | `NSStatusItem` + `tray-icon`，菜单含设置 / 开机启动 / 退出 | `macos_shell.rs` |
+| 开机自启 | **适配 ✅ 已集成** | LaunchAgent plist 替代注册表，设置页开关可安装 / 卸载 | `macos_shell.rs`, `main.rs` |
+| 单实例与唤起已有窗口 | **适配 ✅ 已集成** | 文件锁 + `activate.request` 激活请求（首个实例读取后打开对应页面） | `macos_shell.rs`, `main.rs` |
 | 文件/文件夹选择对话框 | **适配** | `NSOpenPanel`（`rfd`） | `system.rs` |
 | 应用内检查更新 | **降级** | 提示打开发布页手动下载 DMG，不做自动替换 | `updates.rs` |
 | 诊断收集 | **适配** | 移除 Windows 事件日志/PowerShell，保留日志与配置文件打包 | `diagnostics.rs`, `diagnostics_tool.rs` |

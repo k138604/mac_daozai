@@ -163,10 +163,28 @@ cargo test   --target aarch64-apple-darwin
 
 - 主工程 `cargo check --target aarch64-apple-darwin --lib --bin daozai` 已通过。修了两处 macOS 编译缺口：`Env.network` / `Env.volume` 在没有 `system` 模块时给 `None`，不显示假数据；一个依赖 Windows 登录模块的测试加了 `#[cfg(windows)]`。
 - `graphics::launch_compatible` 在 macOS 改用 `wgpu::Backends::METAL`，Windows 的 DX12/Vulkan 路径保持不变；`cargo test --target aarch64-apple-darwin --bin daozai graphics::tests` 11 项通过，DX12 专属断言已限定 Windows。
-- 主程序入口在 eframe 创建回调里注册中文字体；实机启动后截图确认中文正常显示、岛体渲染无黑屏。
+- 中文字体最初在 eframe 创建回调里注册，但随后 `App::new` 调用 `theme::load_fonts()` 覆盖了字体表，设置页仍是方框；最终把 macOS 的中文字体候选并入 `theme::build_fonts()`，实机截图确认设置页与岛体的中文都正常显示。
 - 修正 `model::config_dir()` 的 macOS 回退：原先 `APPDATA` 缺失时回退到当前目录，会在工作目录生成 `Daozai/`；现改为 `~/Library/Application Support/Daozai`，`DAOZAI_DATA_DIR` 环境变量仍优先。
 - 集成时修正了 M0 的层级测量错误：winit 的 `with_always_on_top()` 实际给的是 **3**（floating），不是 24；要压住菜单栏仍需显式 `setLevel(24/25)`。
-- 剩余：把原型的顶部/底部停靠、鼠标展开/收起、菜单栏图标、单实例和 LaunchAgent 接进 `Shell`，并补 macOS 系统信息实现。
+- 剩余：macOS 系统信息实现与带刘海机型复核。
+
+### M1 集成实测（同日，主工程）
+
+新增 `src/macos_shell.rs` 作为 macOS 专用适配层，`Shell` 只在 macOS 目标持有它；Windows 的 `native.rs` / `tray.rs` 路径完全不变。
+
+| 集成项 | 实现 | 实测结果 |
+| --- | --- | --- |
+| 窗口层级 | 绑定原生窗口后显式 `setLevel(NSMainMenuWindowLevel)` | `CGWindowList` 读到 layer=24，确认压住菜单栏 |
+| 顶部停靠 | `NSScreen.frame` + `safeAreaInsets.top`，岛体中心对齐屏幕中心 | 注入 47 pt 假安全区后窗口 Y=47；未注入时 Y=0 |
+| 底部停靠 | `NSScreen.visibleFrame.origin.y + 6 pt` | 窗口 Y=1032（窗口高 402），岛体贴屏幕底部 |
+| 悬停展开 | 恢复 macOS `desktop_cursor()`；按原生坐标直接相减，不再除以 `pixels_per_point` | 光标移到岛体后 `open=true`，中文面板完整展开；此前误除 ppp 导致坐标变成 (-320,-12)，永远不命中 |
+| 点击穿透 | 按 `FrameOut.hit` 动态切换 `NSWindow.ignoresMouseEvents` | 透明画布空白区不吞点击，岛体命中区内可交互 |
+| 菜单栏图标 | `tray-icon` 创建 `NSStatusItem`，菜单含「打开设置 / 开机启动 / 退出」 | 程序级验证通过；本机截图链路不采集菜单栏，视觉位置待日常会话确认 |
+| 单实例 | `fs2` 文件锁 + `activate.request` 激活请求 | 第二个进程退出码 0，未新增进程，请求被第一实例读取并清除 |
+| 开机自启 | 设置页开关写 LaunchAgent plist，并调用 `launchctl load/unload` | 单元测试覆盖 plist 转义与状态；未在本机实际安装 plist |
+| 本地时间 | 非 Windows 分支改用 `chrono::Local`，不再按 UNIX 秒取模 | 截图时间 00:07 与本机时间一致，修复此前 UTC 差 8 小时的问题 |
+
+`DAOZAI_MAC_DEBUG=1` 可逐帧输出命中区、光标、窗口原点和展开状态，`M0_FAKE_SAFE_TOP` 可在无刘海机型注入安全区高度复现避让算法。这两个环境变量只用于诊断，不影响正常启动。
 
 ### 刘海定位
 

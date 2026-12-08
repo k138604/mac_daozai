@@ -221,10 +221,19 @@ fn build_fonts()->FontDefinitions {
         find(&[("seguisb.ttf", 0), ("selawksb.ttf", 0), ("segoeuib.ttf", 0)], &dirs),
         find(&[("segoeuib.ttf", 0), ("selawkb.ttf", 0)], &dirs),
     ];
+    #[cfg(not(target_os = "macos"))]
     let cjk = [
         find(&[("msyh.ttc", 1), ("NotoSansSC-Regular.otf", 0), ("NotoSansCJK-Regular.ttc", 2)], &dirs),
         find(&[("msyhbd.ttc", 1), ("NotoSansSC-Medium.otf", 0), ("NotoSansCJK-Medium.ttc", 2)], &dirs),
         find(&[("msyhbd.ttc", 1), ("NotoSansSC-Bold.otf", 0), ("NotoSansCJK-Bold.ttc", 2)], &dirs),
+    ];
+    // macOS 没有微软雅黑；Arial Unicode 是系统自带的真 TTF，ab_glyph 可直接解析。
+    // 三档字重共用同一份字形，避免设置窗口被主题字体覆盖后又变回方框。
+    #[cfg(target_os = "macos")]
+    let cjk = [
+        find(&[("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0)], &dirs),
+        find(&[("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0)], &dirs),
+        find(&[("/System/Library/Fonts/Supplemental/Arial Unicode.ttf", 0)], &dirs),
     ];
 
     let korean = [

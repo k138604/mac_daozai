@@ -11,6 +11,8 @@ use std::time::{Duration, Instant};
 
 mod diagnostics;
 mod graphics;
+#[cfg(target_os = "macos")]
+mod macos_shell;
 
 struct Shell {
     app: App,
@@ -93,7 +95,10 @@ struct Shell {
     material_failed: bool,
     #[cfg(windows)]
     tray: Option<daozai::tray::Tray>,
-    #[cfg(windows)]
+    /// macOS 原生外壳：窗口层级、停靠、菜单栏、单实例与自启动。
+    #[cfg(target_os = "macos")]
+    mac: macos_shell::MacShell,
+    #[cfg(any(windows, target_os = "macos"))]
     autostart: (daozai::model::AutostartState, PollClock),
     /// v0.5.4：蓝牙音频设备（后台线程推送）与音量回声的静默窗口。
     #[cfg(windows)]
@@ -361,6 +366,12 @@ impl Shell {
             });
         #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
         let material_requested_id = app.material_spec().map(|spec| spec.id.to_owned());
+        #[cfg(target_os = "macos")]
+        let mac = macos_shell::MacShell::new();
+        #[cfg(target_os = "macos")]
+        if !mac.has_instance_lock() {
+            app.say(daozai::tr!("无法确认单实例锁，可能已有岛仔在运行", "Could not acquire the single-instance lock; another Daozai may be running"));
+        }
         Self {
             app,
             t0: Instant::now(),
@@ -423,7 +434,9 @@ impl Shell {
             material_failed: false,
             #[cfg(windows)]
             tray,
-            #[cfg(windows)]
+            #[cfg(target_os = "macos")]
+            mac,
+            #[cfg(any(windows, target_os = "macos"))]
             autostart: Default::default(),
             #[cfg(windows)]
             bt_rx: None,
@@ -494,6 +507,39 @@ impl Shell {
         self.app.say(message);
     }
 
+    /// 处理 macOS 菜单栏事件。菜单只在事件循环启动后创建，事件按帧取走。
+    #[cfg(target_os = "macos")]
+    fn poll_macos_tray(&mut self, ctx: &egui::Context) {
+        use macos_shell::TrayEvent;
+        let events = self.mac.poll_tray();
+        for event in events {
+            match event {
+                TrayEvent::OpenSettings => self.app.open_settings(),
+                TrayEvent::SetAutostart(on) => self.set_autostart_macos(on),
+                TrayEvent::Quit => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
+            }
+        }
+    }
+
+    /// macOS 开机自启：安装 / 卸载 LaunchAgent，并把状态同步给设置页。
+    #[cfg(target_os = "macos")]
+    fn set_autostart_macos(&mut self, on: bool) {
+        use daozai::model::AutostartState;
+        let result = macos_shell::set_autostart(on);
+        let status = macos_shell::autostart_status();
+        self.autostart = (status, PollClock::now());
+        if let Err(error) = result {
+            self.app.say(daozai::tr!("无法设置开机启动：{error}", "Could not change launch-at-login: {error}";));
+            return;
+        }
+        let message = match (on, status) {
+            (true, AutostartState::On) => daozai::tr!("已设为开机启动", "Starts at login"),
+            (false, AutostartState::Off) => daozai::tr!("已取消开机启动", "Launch at login disabled"),
+            _ => daozai::tr!("无法确认开机启动状态", "Could not verify launch-at-login status"),
+        };
+        self.app.say(message);
+    }
+
     #[cfg(windows)]
     fn next_horizontal_width(&self, scale: f32) -> f32 {
         let available = self.placed_bounds.map_or(app::WIN_W, |bounds| {
@@ -525,7 +571,14 @@ impl Shell {
         let origin = ctx.input(|i| i.viewport().outer_rect).map(|r| r.min).unwrap_or(Pos2::new(self.win_x, 0.0));
         #[cfg(windows)]
         let origin=self.native.as_ref().and_then(|w|w.logical_origin(ppp)).unwrap_or(origin);
+        #[cfg(target_os = "macos")]
+        let origin=self.mac.logical_origin().unwrap_or(origin);
         let desktop_cursor=desktop_cursor();
+        // Windows 的原生坐标是物理像素，需要除以 ppp；macOS 的 NSEvent / NSWindow
+        // 都是逻辑点，直接相减即可。之前误除 ppp 导致悬停坐标永远落在窗口外。
+        #[cfg(target_os = "macos")]
+        let cursor=desktop_cursor.map(|(x,y)|Pos2::new(x as f32-origin.x,y as f32-origin.y));
+        #[cfg(not(target_os = "macos"))]
         let cursor=desktop_cursor.map(|(x,y)|Pos2::new(x as f32/ppp-origin.x,y as f32/ppp-origin.y));
         #[cfg(windows)]
         let cursor = cursor.filter(|_| !self.native.as_ref().is_some_and(|w| w.holding_through_strip()));
@@ -534,7 +587,9 @@ impl Shell {
         let screen=self.placed_bounds.map(|b|{
             egui::Rect::from_min_max(Pos2::new(b.left as f32/ppp-origin.x,b.top as f32/ppp-origin.y),Pos2::new(b.right as f32/ppp-origin.x,b.bottom as f32/ppp-origin.y))
         });
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        let screen=self.mac.screen_rect();
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         let screen=None;
         #[cfg(windows)]
         let (backdrop,glass_blur)=(self.backdrop.as_ref().and_then(|b|b.color()),self.native.as_ref().is_some_and(|w|w.blur_active()));
@@ -637,6 +692,18 @@ impl eframe::App for Shell {
 
     fn update(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
         let update_start=Instant::now();
+        #[cfg(target_os = "macos")]
+        {
+            // 第一帧绑定原生窗口，并在事件循环已启动后创建菜单栏图标。
+            self.mac.bind_window(_frame);
+            self.poll_macos_tray(ctx);
+            // 第二个实例写的激活请求由这里接力，唤起窗口并打开对应用户页面。
+            if let Some(calendar)=macos_shell::take_activation_request() {
+                self.mac.activate();
+                if calendar {self.app.open_calendar(None)} else {self.app.open_settings()}
+                ctx.request_repaint();
+            }
+        }
         #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
         self.reconcile_material(ctx, _frame.wgpu_render_state());
         #[cfg(windows)]
@@ -759,7 +826,18 @@ impl eframe::App for Shell {
             }
         }
         mark!("定位");
-        #[cfg(not(windows))]
+        #[cfg(target_os = "macos")]
+        if self.mac.place(
+            self.app.settings.dock,
+            self.app.settings.avoids_top_bar(),
+            app::WIN_W,
+            app::CANVAS_W,
+            app::WIN_H,
+        ) && !self.placed {
+            self.placed=true;
+            ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
+        }
+        #[cfg(all(not(windows), not(target_os = "macos")))]
         if !self.placed {
             if let Some(mon)=ctx.input(|i|i.viewport().monitor_size) {
                 self.placed=true;self.win_x=((mon.x-app::WIN_W)/2.0).round();
@@ -990,6 +1068,16 @@ impl eframe::App for Shell {
                 out = Some(draw());
             });
         let Some(out) = out else { return };
+        #[cfg(target_os = "macos")]
+        {
+            // 透明画布的空白区域不能挡住桌面：只在岛体命中区内接收鼠标。
+            self.mac.update_mouse_passthrough(Some(out.hit), desktop_cursor());
+            if std::env::var_os("DAOZAI_MAC_DEBUG").is_some() {
+                let (page, open) = self.app.debug_state();
+                let inside = env.cursor.is_some_and(|cursor| out.hit.contains(cursor));
+                eprintln!("APP page={page} open={open} inside={inside} cursor={:?} hit={:?}", env.cursor, out.hit);
+            }
+        }
         #[cfg(windows)]
         if !self.app.settings.dock.is_side() && self.next_horizontal_width(ctx.pixels_per_point()) != self.horizontal_width {
             ctx.request_repaint();
@@ -1268,7 +1356,8 @@ impl eframe::App for Shell {
                 Cmd::QuotaConnected=>{self.quota_sig=None;},
                 Cmd::SetAutostart(on)=>{
                     #[cfg(windows)] self.set_autostart(on);
-                    #[cfg(not(windows))] let _=on;
+                    #[cfg(target_os = "macos")] self.set_autostart_macos(on);
+                    #[cfg(all(not(windows), not(target_os = "macos")))] let _=on;
                 },
                 Cmd::SetVolume(v)=>{
                     #[cfg(windows)] daozai::system::set_volume(v);
@@ -1328,7 +1417,19 @@ impl eframe::App for Shell {
             }
             self.autostart.0
         };
-        #[cfg(not(windows))] let autostart = daozai::model::AutostartState::Off;
+        #[cfg(target_os = "macos")]
+        let autostart = {
+            if self.app.settings_open {
+                if self.autostart.1.ready(Duration::from_secs(1)) {
+                    self.autostart = (macos_shell::autostart_status(), PollClock::now());
+                }
+                ctx.request_repaint_after(Duration::from_secs(1));
+            } else {
+                self.autostart.1 = PollClock::default();
+            }
+            self.autostart.0
+        };
+        #[cfg(all(not(windows), not(target_os = "macos")))] let autostart = daozai::model::AutostartState::Off;
         let settings_start=Instant::now();
         self.app.settings_ui(ctx, autostart);
         #[cfg(windows)]
@@ -1592,9 +1693,24 @@ fn local_now() -> (String, String, String) {
 
 #[cfg(not(windows))]
 fn local_now() -> (String, String, String) {
-    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
-    let (h, m, s) = ((secs / 3600) % 24, (secs / 60) % 60, secs % 60);
-    (format!("{h:02}:{m:02}:{s:02}"), "1970-01-01".into(), daozai::tr!("1月1日 周四", "Thu, Jan 1").into())
+    use chrono::Datelike;
+    // Windows 版用 GetLocalTime；非 Windows 这里用 chrono 的本地时区，
+    // 之前按 UNIX 秒直接取模得到的是 UTC，岛上时间会差 8 小时。
+    let now = chrono::Local::now();
+    let weekday = now.weekday().num_days_from_sunday() as usize;
+    let cn_weekdays = ["周日", "周一", "周二", "周三", "周四", "周五", "周六"];
+    let en_weekdays = ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"];
+    let en_months = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
+    let date = if daozai::locale::is_english() {
+        format!("{}, {} {}", en_weekdays[weekday], en_months[(now.month() - 1) as usize], now.day())
+    } else {
+        format!("{}月{}日 {}", now.month(), now.day(), cn_weekdays[weekday])
+    };
+    (
+        now.format("%H:%M:%S").to_string(),
+        now.format("%Y-%m-%d").to_string(),
+        date,
+    )
 }
 
 #[cfg(windows)]
@@ -1623,7 +1739,13 @@ fn desktop_cursor() -> Option<(i32,i32)> {
     Some((p.x,p.y))
 }
 
-#[cfg(not(windows))]
+/// macOS 全局光标位置由 AppKit 读取，坐标需要换算到 egui 的左上角坐标系。
+#[cfg(target_os = "macos")]
+fn desktop_cursor() -> Option<(i32,i32)> {
+    macos_shell::desktop_cursor()
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn desktop_cursor() -> Option<(i32,i32)> {
     None
 }
@@ -1865,28 +1987,6 @@ fn disable_material(app: &mut App, ctx: &egui::Context, error: String, _installe
     }
 }
 
-/// macOS 上给 egui 注册中文字体。必须在创建任何文字之前调用，否则字形已按默认字体缓存。
-#[cfg(not(windows))]
-fn install_macos_cjk_font(ctx:&egui::Context) {
-    use std::sync::Arc;
-    // 系统自带的 Arial Unicode.ttf 是真 TTF，ab_glyph 能直接解析；STHeiti 是 TTC 兜底。
-    let candidates=[
-        "/System/Library/Fonts/Supplemental/Arial Unicode.ttf",
-        "/System/Library/Fonts/STHeiti Medium.ttc",
-    ];
-    for path in candidates {
-        let Ok(bytes)=std::fs::read(path) else {continue};
-        let mut fonts=egui::FontDefinitions::default();
-        fonts.font_data.insert("dao-cjk".to_owned(),Arc::new(egui::FontData::from_owned(bytes)));
-        for family in [egui::FontFamily::Proportional,egui::FontFamily::Monospace] {
-            if let Some(names)=fonts.families.get_mut(&family) {names.push("dao-cjk".to_owned());}
-        }
-        ctx.set_fonts(fonts);
-        return;
-    }
-    eprintln!("WARN: 未找到可用的中文字体，界面中文可能显示为方框");
-}
-
 fn run() -> eframe::Result<()> {
     // 自动重启或「立即重启」拉起的新进程：先等旧进程退出，再做单实例检查。
     diagnostics::wait_for_previous_instance();
@@ -1896,6 +1996,12 @@ fn run() -> eframe::Result<()> {
         if !daozai::tray::activate_existing(std::env::args().any(|arg|arg=="--calendar")) {
             diagnostics::report("岛仔已在运行，但暂时无法打开窗口。\n请稍后重试；若仍无法打开，请在任务管理器的“详细信息”中结束 daozai.exe 后重试。", "已有实例可能正在启动或已无响应。请稍后重试；若仍无法打开，请在任务管理器的“详细信息”中结束 daozai.exe，再重新启动。");
         }
+        return Ok(());
+    }
+    #[cfg(target_os = "macos")]
+    if !profiling_island() && macos_shell::acquire_instance_lock().is_none() {
+        // 已有实例持有锁：写激活请求后退出，由第一个实例打开窗口。
+        macos_shell::request_activation(std::env::args().any(|arg|arg=="--calendar"));
         return Ok(());
     }
     #[cfg(windows)]
@@ -1914,8 +2020,6 @@ fn run() -> eframe::Result<()> {
     let opts = eframe::NativeOptions { viewport, vsync: !cfg!(windows), ..Default::default() };
     graphics::run(opts,|opts|{
         let result=eframe::run_native("岛仔",opts,Box::new(|cc|{
-            #[cfg(not(windows))]
-            install_macos_cjk_font(&cc.egui_ctx);
             Ok(Box::new(Shell::new(cc)))
         }));
         #[cfg(all(windows, feature = "sdk-material"))]

@@ -79,6 +79,14 @@ wasmi = { version = "=0.46.0", optional = true, default-features = false, featur
 [target.'cfg(target_os = "linux")'.dependencies]
 eframe = { version = "0.31", default-features = false, features = ["glow", "default_fonts", "x11"] }
 
+# macOS 外壳：窗口层级 / 刘海定位走 AppKit，托盘走 NSStatusItem，单实例与自启动落在用户数据目录。
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"
+objc2-app-kit = { version = "0.3", features = ["NSApplication", "NSEvent", "NSView", "NSWindow", "NSScreen"] }
+objc2-foundation = { version = "0.3", features = ["NSGeometry"] }
+tray-icon = "0.28"
+fs2 = "0.4"
+
 [target.'cfg(windows)'.dependencies]
 bytemuck = { version = "1", features = ["derive"], optional = true }
 pollster = { version = "0.4", optional = true }
