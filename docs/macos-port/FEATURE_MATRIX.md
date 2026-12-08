@@ -19,7 +19,7 @@
 | 刘海 / 胶囊两种形态 | 刘海形与胶囊形 | **适配** | 刘海形态按 `NSScreen.safeAreaInsets` 避让摄像头；无刘海屏退化为胶囊 | `bar_layout.rs`, `display_layout.rs` |
 | 五款皮肤 | 经典黑、奶油、毛玻璃浅/深、悬浮云 | **保留** | 纯 egui 绘制；毛玻璃在 macOS 需重新取色验收 | `theme.rs`, `glass.rs`, `skin_paint.rs` |
 | 四边停靠 | 上/下/左/右 | **降级 ✅ 顶部/底部已集成** | 顶部与底部已接入 `macos_shell.rs`；左右侧停靠首版关闭（需全局鼠标钩子） | `model::Dock`, `macos_shell.rs` |
-| 岛体大小 80%–140%、位置拖动 | 支持 | **适配** | Retina 点/像素换算需重新标定 | `bar_layout.rs`, `display_layout.rs` |
+| 岛体大小 80%–140%、位置拖动 | 支持 | **适配 ✅ 已修复** | macOS 已接入主窗口缩放与沿边位置偏移；`NSEvent` 坐标按实测左上角口径换算，悬停/拖动命中恢复 | `macos_shell.rs`, `main.rs` |
 | 鼠标靠近展开、移开收起 | 支持 | **适配** | AppKit 命中区域与 `ignoresMouseEvents` 重做 | `native.rs`, `input.rs` |
 | 滚轮翻页、页面箭头 | 支持 | **保留** | 纯 egui 交互 | `app.rs`, `pages.rs` |
 | 多屏与自动避让 | 跟随主屏 / 指定屏，窗口遮挡时收成细线 | **降级** | 指定屏保留；基于前台窗口的自动避让首版关闭 | `avoidance.rs`, `display_layout.rs` |
@@ -120,7 +120,7 @@
 
 | 功能 | macOS 首版 | 处理说明 | 主要模块 |
 | --- | --- | --- | --- |
-| 蓝牙设备列表与连接状态 | **降级** | 只做只读连接状态，且需实测公开 API 覆盖度 | `bt.rs` |
+| 蓝牙设备列表与连接状态 | **降级 ✅ 已接入** | `system_profiler SPBluetoothDataType -json` 只读列出已连接设备；电量与 2.4G 仍不支持 | `bt/macos.rs` |
 | 蓝牙电量与低电量提醒 | **不支持** | 无稳定公开的通用电量读取路径 | `bt/`, `bluetooth_ui.rs` |
 | 2.4G USB 接收器与兼容包 | **不支持** | 依赖 WinUSB + `daozai-halo.exe` | `bt/usb_battery_protocols/`, `vendor/halo-battery` |
 | 常驻设备环、自定义常驻 | **降级** | 无电量数据时只显示连接状态 | `app.rs`, `bluetooth_ui.rs` |

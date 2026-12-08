@@ -24,6 +24,7 @@ use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSMainMenuWindowLevel, NSEvent, NSScreen, NSView, NSWindow,
+    NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -170,16 +171,18 @@ pub fn set_autostart(on: bool) -> Result<(), String> {
 
 /// 用 AppKit 的 NSEvent 读取全局鼠标位置，并换算到 egui 使用的左上角坐标系。
 ///
-/// 原型阶段 macOS 的 `desktop_cursor()` 返回 `None`，导致岛体的悬停展开完全不工作；
-/// 正式版必须返回真实坐标，界面里的 `env.cursor` 才有意义。
+/// `NSEvent::mouseLocation()` 给的是 AppKit 左下原点的全局坐标：屏幕顶部 y≈屏高，
+/// 屏幕底部 y≈0。而 `logical_origin()` 和 egui 命中区都用左上角原点（顶部 y≈0）。
+/// 因此必须按屏高翻转 y，否则鼠标停在顶部岛体上会得到 y≈1440 落在命中区外，
+/// 只有移到底部时 y≈0 才误命中——这正是「移到岛上没反应、移到底部才有反应」的根因。
+/// x 方向两者同向，直接取全局 x 即可，与 `logical_origin().x` 相减得到窗口内坐标。
 pub fn desktop_cursor() -> Option<(i32, i32)> {
     let mtm = MainThreadMarker::new()?;
     let screen = NSScreen::mainScreen(mtm)?;
     let point = NSEvent::mouseLocation();
     let frame = screen.frame();
-    // NSEvent 给的是主屏左下角为原点的全局坐标；减去主屏原点、再按屏高翻转。
     Some((
-        (frame.origin.x + point.x).round() as i32,
+        point.x.round() as i32,
         (frame.origin.y + frame.size.height - point.y).round() as i32,
     ))
 }
@@ -203,7 +206,7 @@ pub struct MacShell {
     /// 无刘海机型上注入假安全区高度，用于复现顶部避让算法。
     fake_safe_top: Option<f64>,
     /// 上次定位参数；相同参数不重复调用 AppKit。
-    placed_key: Option<(Dock, bool, f32, f32, f32, f64)>,
+    placed_key: Option<(Dock, bool, f32, f32, f32, i32, i32, f64)>,
     /// 当前是否允许窗口接收鼠标事件。
     ignores_mouse: bool,
 }
@@ -256,6 +259,15 @@ impl MacShell {
         window.setLevel(WINDOW_LEVEL);
         window.setHasShadow(false);
         window.setOpaque(false);
+        // 默认窗口只属于创建时的桌面/Space，切到其他桌面（或全屏 App）就看不到岛仔。
+        // CanJoinAllSpaces 让窗口在所有桌面可见；IgnoresCycle 防止 Cmd+Tab 列举它；
+        // FullScreenAuxiliary 让它在全屏 Space 上层继续显示。
+        window.setCollectionBehavior(
+            NSWindowCollectionBehavior::CanJoinAllSpaces
+                | NSWindowCollectionBehavior::Stationary
+                | NSWindowCollectionBehavior::IgnoresCycle
+                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+        );
 
         // 命令行二进制没有 Info.plist，显式激活一次窗口才会真正上屏。
         if let Some(mtm) = self.mtm {
@@ -333,8 +345,11 @@ impl MacShell {
 
     /// 按 dock 设置把窗口放到屏幕上。
     ///
-    /// `island_width` 是岛体有效宽度，`window_width` / `window_height` 是含通知余量的
-    /// 完整画布尺寸；顶部按刘海安全区避让，底部按 visibleFrame 避开 Dock。
+    /// `island_width` 是岛体有效宽度（egui 逻辑点），`window_width` / `window_height`
+    /// 是含通知余量的完整画布尺寸；`scale` 是 `eframe::root_viewport_scale()`，
+    /// `offset` 是 -1..=1 的沿边位置。AppKit 的 frame 单位是原生点，而 egui 的逻辑点
+    /// 在开启主窗口缩放后会被 `scale` 除一次，所以这里必须把三者都乘回去。
+    /// 顶部按刘海安全区避让，底部按 visibleFrame 避开 Dock。
     pub fn place(
         &mut self,
         dock: Dock,
@@ -342,6 +357,8 @@ impl MacShell {
         island_width: f32,
         window_width: f32,
         window_height: f32,
+        scale: f32,
+        offset: f32,
     ) -> bool {
         let (Some(window), Some(mtm)) = (self.window.as_ref(), self.mtm) else {
             return false;
@@ -352,20 +369,34 @@ impl MacShell {
         let frame = screen.frame();
         let visible = screen.visibleFrame();
         let safe_top = self.fake_safe_top.unwrap_or_else(|| screen.safeAreaInsets().top);
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
+        let offset = if offset.is_finite() { offset.clamp(-1.0, 1.0) } else { 0.0 };
+        let width = window_width * scale;
+        let height = window_height * scale;
         let key = (
             dock,
             avoid_top_bar,
             island_width,
             window_width,
             window_height,
+            (scale * 10000.0).round() as i32,
+            (offset * 10000.0).round() as i32,
             safe_top + frame.size.width + frame.size.height + visible.origin.y,
         );
         if self.placed_key == Some(key) {
             return true;
         }
+        self.placed_key = Some(key);
 
-        // 岛体在完整画布的左侧，窗口 x 要让 island_width 的中点对齐屏幕中点。
-        let x = frame.origin.x + (frame.size.width - island_width as f64) / 2.0;
+        // 岛体中心在完整画布中点是 island_width/2；缩放后换成 AppKit 点要乘 scale。
+        let island_half = island_width as f64 * scale as f64 / 2.0;
+        // 与 Windows 的 island_travel 同口径：展开面板完整留在屏幕内所需的最大位移。
+        let travel = (frame.size.width / 2.0
+            - daozai::display_layout::ISLAND_HALF_EXTENT as f64 * scale as f64)
+            .max(0.0);
+        let shift = travel * offset as f64;
+        // 岛体绘制在画布左侧 WIN_W 的中点，不是整个透明画布的中点。
+        let x = frame.origin.x + (frame.size.width / 2.0 - island_half + shift);
         let y = match dock {
             Dock::Top => {
                 let top = if avoid_top_bar {
@@ -373,24 +404,20 @@ impl MacShell {
                 } else {
                     frame.origin.y + frame.size.height
                 };
-                top - window_height as f64
+                top - height as f64
             }
             // 岛体在窗口底部；visibleFrame 已经扣掉菜单栏与 Dock。
             // 左右停靠首版不支持，先复用顶部逻辑，避免窗口跑到屏幕外。
             Dock::Bottom => visible.origin.y + BOTTOM_MARGIN,
-            Dock::Left | Dock::Right => frame.origin.y + frame.size.height - window_height as f64,
+            Dock::Left | Dock::Right => frame.origin.y + frame.size.height - height as f64,
         };
         window.setFrame_display(
             NSRect {
                 origin: NSPoint { x, y },
-                size: NSSize {
-                    width: window_width as f64,
-                    height: window_height as f64,
-                },
+                size: NSSize { width: width as f64, height: height as f64 },
             },
             true,
         );
-        self.placed_key = Some(key);
         true
     }
 
@@ -433,11 +460,16 @@ impl MacShell {
             return;
         };
         let origin = self.logical_origin();
+        let scale = eframe::root_viewport_scale();
+        let scale = if scale.is_finite() && scale > 0.0 { scale } else { 1.0 };
         let empty = hit
             .zip(cursor)
             .zip(origin)
             .is_none_or(|((rect, (x, y)), origin)| {
-                !rect.contains(egui::pos2(x as f32 - origin.x, y as f32 - origin.y))
+                !rect.contains(egui::pos2(
+                    (x as f32 - origin.x) / scale,
+                    (y as f32 - origin.y) / scale,
+                ))
             });
         // 只在显式开启诊断时输出，便于在实机上核对悬停命中区的坐标换算。
         if std::env::var_os("DAOZAI_MAC_DEBUG").is_some() {

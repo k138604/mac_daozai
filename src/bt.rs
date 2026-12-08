@@ -4,6 +4,8 @@ pub use state::{AirPodsBattery,Device,DeviceKind,BatterySource,BatteryReading,FR
 
 mod bas;
 pub mod compat;
+#[cfg(target_os = "macos")]
+mod macos;
 
 /// 识别顺序：具体型号词 → 通用名称词 → 蓝牙类别码 → 兜底名称词。
 /// 短词（pen、mic、band…）按整词匹配，避免 OpenRun 里的 pen 被认成触控笔。
@@ -104,7 +106,13 @@ pub fn spawn(store:compat::Store)->Service {
         let _=std::thread::Builder::new().name("daozai-bluetooth".into()).spawn(move||windows::run(tx,stopped,store,active));
         Service{rx,stop,airpods_active:Some(airpods_active)}
     }
-    #[cfg(not(windows))] {
+    #[cfg(target_os = "macos")] {
+        let _=store;
+        let stopped=stop.clone();
+        let _=std::thread::Builder::new().name("daozai-bluetooth-macos".into()).spawn(move||macos::run(tx,stopped));
+        Service{rx,stop}
+    }
+    #[cfg(not(any(windows, target_os = "macos")))] {
         let _=(tx,store);
         Service{rx,stop}
     }

@@ -3324,6 +3324,33 @@ fn wheel_navigation_reaches_every_page_in_both_directions(){
 }
 
 #[test]
+fn horizontal_swipe_navigates_pages_in_both_directions(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    h.app.shelf.items.clear();h.app.todos.items.clear();
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
+    h.hover(H::local(210.0,18.0),0.3);
+    let swipe=|dx:f32|vec![egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:Vec2::new(dx,0.0),modifiers:Default::default()}];
+    // 触摸板横扫的横向分量应触发翻页：左扫（dx<0）下一页、右扫（dx>0）上一页。
+    h.frame(swipe(-40.0));
+    assert_eq!(h.app.page,1,"横向左扫应翻到下一页");
+    h.hover(H::local(210.0,18.0),0.25);
+    h.frame(swipe(40.0));
+    assert_eq!(h.app.page,0,"横向右扫应翻回上一页");
+}
+
+#[test]
+fn horizontal_swipe_turns_page_even_over_vertical_scroll_area(){
+    let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());let mut h=H::new();
+    h.app.shelf.items.clear();h.app.todos.items.clear();
+    h.app.show_page(5); // 邮箱页：纵向滚轮应滚动邮件列表而非翻页
+    h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
+    h.hover(H::local(210.0,18.0),0.3);
+    // 横扫专门翻页，不能被纵向滚动区（邮件列表）吞掉。
+    h.frame(vec![egui::Event::MouseWheel{unit:egui::MouseWheelUnit::Point,delta:Vec2::new(-40.0,0.0),modifiers:Default::default()}]);
+    assert_eq!(h.app.page,6,"在邮件列表上横扫仍应翻页");
+}
+
+#[test]
 fn wheel_from_tall_page_allows_movement_in_previous_page_bounds() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();

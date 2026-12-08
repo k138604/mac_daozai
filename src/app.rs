@@ -95,6 +95,16 @@ pub(crate) const PAGE_SHORTCUT_KEYS: [&str; PAGE_NAMES.len()] = [
 ];
 pub(crate) const PAGE_SETTINGS_TABS: [usize; 11] = [1,2,3,5,4,7,11,8,12,15,crate::extras::SETTINGS_TAB_WIRELESS];
 
+/// 从 egui 的原始滚动量里挑出用于翻页的那一维与方向。
+///
+/// macOS 触摸板横扫（winit 没有独立 swipe 事件）走 `scrollWheel`，横向分量落在
+/// `delta.x`；垂直滚轮/纵扫落在 `delta.y`。取绝对值较大的轴，避免斜向手势时
+/// 两个分量互相抵消或抢方向。返回 `(翻页滚动量, 是否为横向扫动)`：横向扫动时
+/// 调用方应跳过邮件列表/音量等纵向滚动区的拦截，让横扫始终用于翻页。
+fn page_scroll_axis(delta: Vec2) -> (f32, bool) {
+    if delta.x.abs() > delta.y.abs() { (delta.x, true) } else { (delta.y, false) }
+}
+
 // ---------- 动效参数 ----------
 /// 悬停意图缓冲：光标停留这么久才真正展开（期间药丸轻微胀大作为反馈），防误触。
 const HOVER_INTENT: f64 = 0.20;
@@ -1311,14 +1321,23 @@ impl App {
         self.plugins.set_input_state(state);
     }
 
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     pub fn wireless_compat_store(&self) -> crate::bt::compat::Store {
         #[cfg(feature = "sdk-js")]
         let store = self.plugins.wireless_store();
 
         #[cfg(not(feature = "sdk-js"))]
         let store = crate::bt::compat::Store::default();
-        store.with_component(self.wireless_enhancement.clone())
+
+        // macOS 只读列表不接 Windows 的 2.4G 兼容包，避免在不支持的平台上加载插件状态。
+        #[cfg(windows)]
+        {
+            store.with_component(self.wireless_enhancement.clone())
+        }
+        #[cfg(not(windows))]
+        {
+            store
+        }
     }
 
     #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
@@ -2828,7 +2847,12 @@ impl App {
         #[cfg(not(feature="sdk-js"))]
         let island_prompt_pending = false;
         if !island_prompt_pending && !plugin_notice_detail && (!self.is_editing() || self.todo_choosing) && page_hover && self.open && self.reveal > 0.95 {
-            let (scroll, left, right, esc) = ctx.input(|i| (i.raw_scroll_delta.y, i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape)));
+            // 横扫取 delta.x、纵滚取 delta.y，谁大听谁的（见 page_scroll_axis）。
+            // 三指横扫在 macOS 上以 scrollWheel 的横向分量送达，因此能在此统一处理。
+            let (scroll, horizontal, left, right, esc) = ctx.input(|i| {
+                let (scroll, horizontal)=page_scroll_axis(i.raw_scroll_delta);
+                (scroll, horizontal, i.key_pressed(egui::Key::ArrowLeft), i.key_pressed(egui::Key::ArrowRight), i.key_pressed(egui::Key::Escape))
+            });
             if esc { self.hover_lock = true; }
             if (left || right) && !self.todo_choosing {
                 self.wheel_delta=0.0;
@@ -2853,7 +2877,9 @@ impl App {
                     }).is_some_and(|area|area.contains(cursor));
                 #[cfg(not(feature="sdk-js"))]
                 let status_scroll=false;
-                if mail_reading || mail_list || music_volume || status_scroll {self.wheel_delta=0.0;}
+                // 横扫专门用来翻页，不被纵向滚动区（邮件正文/列表、音量条等）吞掉；
+                // 纵滚才保留原来的「列表滚到底再翻页」体验。
+                if !horizontal && (mail_reading || mail_list || music_volume || status_scroll) {self.wheel_delta=0.0;}
                 else {
                     // 累积高精度滚轮的小幅输入；停顿或反向时丢弃上一段余量。
                     if self.t-self.wheel_at>0.18 || self.wheel_delta*scroll<0.0 {self.wheel_delta=0.0;}
@@ -2867,7 +2893,8 @@ impl App {
                         let performance_max=if performance_list {self.performance_list_max()}else{0};
                         let clipboard_tab=self.page==3 && self.shelf_tab==1;
                         let clipboard_body=clipboard_tab && Rect::from_min_max(Pos2::new(42.0,31.0),Pos2::new(377.0,124.0)).contains(cursor);
-                        let list=match self.page {
+                        // 横扫只翻页，完全跳过纵向列表滚动；纵滚保留「列表滚到底再翻页」。
+                        let list=if horizontal {None} else {match self.page {
                             CALENDAR_PAGE=>self.calendar_scroll(cursor,env),
                             4 if Rect::from_min_max(Pos2::new(196.0,31.0),Pos2::new(377.0,124.0)).contains(cursor)
                                 =>Some((&mut self.todo_first,self.todo_scroll_max)),
@@ -2878,7 +2905,7 @@ impl App {
                             PERFORMANCE_PAGE if performance_list && performance_max>0
                                 =>Some((&mut self.performance.list_first,performance_max)),
                             _=>None,
-                        };
+                        }};
                         let content_scrolls=list.as_ref().is_some_and(|(_,max)|*max>0);
                         let scrolled=list.is_some_and(|(first,max)|{
                             let target=if next {(*first+1).min(max)}else{first.saturating_sub(1)};

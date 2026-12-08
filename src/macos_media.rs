@@ -175,21 +175,21 @@ pub(crate) fn seek(seconds: f64, source: &str) -> bool {
 }
 
 /// 系统输出音量：0–100。macOS 没有单 App 音量接口，音量条改控制输出音量。
-pub(crate) fn system_volume() -> Option<u32> {
+pub fn system_volume() -> Option<u32> {
     osascript("output volume of (get volume settings)")
         .and_then(|v| v.trim().parse::<u32>().ok())
 }
 
-pub(crate) fn set_system_volume(percent: u32) -> bool {
+pub fn set_system_volume(percent: u32) -> bool {
     let percent = percent.min(100);
     osascript(&format!("set volume output volume {percent}")).is_some()
 }
 
-pub(crate) fn system_muted() -> Option<bool> {
+pub fn system_muted() -> Option<bool> {
     osascript("output muted of (get volume settings)").map(|v| v.trim().eq_ignore_ascii_case("true"))
 }
 
-pub(crate) fn set_system_muted(muted: bool) -> bool {
+pub fn set_system_muted(muted: bool) -> bool {
     let muted = if muted { "true" } else { "false" };
     osascript(&format!("set volume output muted {muted}")).is_some()
 }

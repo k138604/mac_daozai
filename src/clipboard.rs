@@ -107,7 +107,8 @@ impl History {
     pub fn from_json(raw: &[u8]) -> Self {
         let rows: Vec<serde_json::Value> = serde_json::from_slice(raw).unwrap_or_default();
         let items = rows.iter().filter_map(|row| Some(Clip {
-            text: row.get("text")?.as_str()?.to_string(),
+            // 旧版本可能存进带尾随换行的文字，加载时一并对齐去重键。
+            text: row.get("text")?.as_str()?.trim().to_string(),
             at: row.get("at").and_then(|v| v.as_str()).unwrap_or("").to_string(),
             pinned: row.get("pinned").and_then(|v| v.as_bool()).unwrap_or(true),
             top_order: row.get("top_order").and_then(|v| v.as_u64()),
@@ -171,18 +172,110 @@ pub fn preview(text: &str) -> String {
     text.split_whitespace().collect::<Vec<_>>().join(" ")
 }
 
-// ---------------------------------------------------------------- Windows 监听
+// ---------------------------------------------------------------- 剪贴板监听
 
-/// 剪贴板监听的持有者；销毁时让监听线程退出并注销系统监听，不等待线程结束。
+/// 剪贴板监听的持有者；销毁时让监听线程退出，不等待线程结束。
 pub struct Watcher {
+    #[cfg(target_os = "macos")]
+    stop: Arc<mac::Stop>,
 }
 
+#[cfg(target_os = "macos")]
+impl Drop for Watcher {
+    fn drop(&mut self) { self.stop.request(); }
+}
 
+/// 启动剪贴板监听：Windows 用系统通知，macOS 轮询 `NSPasteboard.changeCount`。
+/// 两种实现都只在剪贴板真正变化时才回调 `repaint`。
+#[cfg(target_os = "macos")]
+pub fn watch(shared: Shared, repaint: impl Fn() + Send + 'static) -> Option<Watcher> {
+    let stop = Arc::new(mac::Stop::default());
+    let thread_stop = stop.clone();
+    std::thread::Builder::new().name("daozai-clipboard".into()).spawn(move || {
+        mac::run(shared, Box::new(repaint), &thread_stop);
+    }).ok()?;
+    Some(Watcher { stop })
+}
 
+#[cfg(not(target_os = "macos"))]
 pub fn watch(_shared: Shared, _repaint: impl Fn() + Send + 'static) -> Option<Watcher> { Some(Watcher {}) }
 
+/// 标记「这段文本来自岛仔剪贴板历史」，避免再次复制历史项时被当成新复制记录。
+#[cfg(target_os = "macos")]
+const HISTORY_COPY_TYPE: &str = "com.daozai.clipboard-history-copy";
 
+/// 把历史条目写回系统剪贴板，并打上来源标记，防止监听器把它重复记一遍。
+/// 非 macOS 由各平台外壳自行处理；这里只在 macOS 使用。
+#[cfg(target_os = "macos")]
+pub fn copy_history(text: &str) -> bool { mac::copy_history(text) }
 
+/// 读取系统剪贴板里的纯文本。供「粘贴」等场景使用（当前仅监听线程内部调用）。
+#[cfg(target_os = "macos")]
+fn read_pasteboard_text() -> Option<(String, bool)> { mac::read_text() }
+
+#[cfg(target_os = "macos")]
+mod mac {
+    use super::{HISTORY_COPY_TYPE, Shared, MAX_CHARS};
+    use objc2_app_kit::{NSPasteboard, NSPasteboardTypeString};
+    use objc2_foundation::NSString;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    /// 停止标志：监听线程每次轮询检查，持有者 drop 后至多一个轮询周期退出。
+    #[derive(Default)]
+    pub struct Stop { requested: AtomicBool }
+    impl Stop {
+        pub fn request(&self) { self.requested.store(true, Ordering::SeqCst); }
+        fn requested(&self) -> bool { self.requested.load(Ordering::SeqCst) }
+    }
+
+    /// 读系统剪贴板文本，并返回这段内容是否带「来自历史」标记。
+    /// 结果按 `(text, from_history)` 返回；无文本或超出长度上限返回 None。
+    /// AppKit 的系统字符串类型常量以 extern static 暴露，读取需 unsafe；它是系统不可变常量。
+    fn plain_text_type() -> &'static objc2_app_kit::NSPasteboardType {
+        unsafe { NSPasteboardTypeString }
+    }
+
+    pub fn read_text() -> Option<(String, bool)> {
+        let board = NSPasteboard::generalPasteboard();
+        let raw = board.stringForType(plain_text_type())?.to_string();
+        // 很多 App（终端、聊天窗口）复制时会带尾随换行，原样入历史会在预览和
+        // 再次复制时多出空行；这里统一去掉首尾空白，中间排版保持不变。
+        let text = raw.trim().to_string();
+        if text.is_empty() || text.chars().count() > MAX_CHARS { return None; }
+        let marker = NSString::from_str(HISTORY_COPY_TYPE);
+        let from_history = board.stringForType(&marker).is_some();
+        Some((text, from_history))
+    }
+
+    /// 写文本并加来源标记。先清空再写，保证标记与文本属于同一次剪贴板变更。
+    pub fn copy_history(text: &str) -> bool {
+        let board = NSPasteboard::generalPasteboard();
+        board.clearContents();
+        let value = NSString::from_str(text);
+        if !board.setString_forType(&value, plain_text_type()) { return false; }
+        let marker = NSString::from_str(HISTORY_COPY_TYPE);
+        let flag = NSString::from_str("1");
+        let _ = board.setString_forType(&flag, &marker);
+        true
+    }
+
+    /// 轮询循环：changeCount 变化才读取内容。NSPasteboard 是系统服务，
+    /// 跨线程读取安全；每个循环显式建 autorelease pool 及时释放 ObjC 临时对象。
+    pub fn run(shared: Shared, repaint: Box<dyn Fn() + Send>, stop: &Stop) {
+        let mut last = NSPasteboard::generalPasteboard().changeCount();
+        while !stop.requested() {
+            std::thread::sleep(std::time::Duration::from_millis(300));
+            if stop.requested() { break; }
+            let count = NSPasteboard::generalPasteboard().changeCount();
+            if count == last { continue; }
+            last = count;
+            if !shared.is_enabled() { continue; }
+            if let Some((text, from_history)) = read_text() {
+                if shared.record_update(&text, from_history) { repaint(); }
+            }
+        }
+    }
+}
 
 #[cfg(test)]
 mod tests {
@@ -269,6 +362,15 @@ mod tests {
         assert_eq!(visible(&history), ["b", "d", "c", "a"]);
         assert_eq!(history.toggle_top("b"), Some(false));
         assert_eq!(visible(&history), ["b", "d", "c", "a"]);
+    }
+
+    #[test]
+    fn loading_trims_trailing_newlines_from_old_entries() {
+        // macOS 复制常带尾随换行，旧记录加载时应清理，保证与去重键一致。
+        let raw = "[{\"text\":\"带换行。\\n\\n\",\"at\":\"09:00\",\"pinned\":true}]";
+        let history = History::from_json(raw.as_bytes());
+        assert_eq!(history.items[0].text, "带换行。");
+        assert!(history.items[0].pinned, "清理空白不影响固定状态");
     }
 
     #[test]

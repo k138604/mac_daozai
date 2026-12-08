@@ -108,7 +108,7 @@ struct Shell {
     #[cfg(any(windows, target_os = "macos"))]
     autostart: (daozai::model::AutostartState, PollClock),
     /// v0.5.4：蓝牙音频设备（后台线程推送）与音量回声的静默窗口。
-    #[cfg(windows)]
+    #[cfg(any(windows, target_os = "macos"))]
     bt_rx: Option<daozai::bt::Service>,
     bt: Vec<daozai::bt::Device>,
     bt_ready: bool,
@@ -320,7 +320,8 @@ impl Shell {
         #[cfg(windows)] let system_state=daozai::system::Snapshot::default();
         #[cfg(windows)] let system_rx=daozai::system::observe(cc.egui_ctx.clone(),system_state.clone(),initial_input);
         // 岛体大小只作用于主窗口，在首帧之前生效，避免启动时先按 100% 闪一下。
-        #[cfg(windows)] eframe::set_root_viewport_scale(app.settings.island_scale());
+        // 主窗口缩放是 eframe 的跨平台能力：macOS 也必须设置，否则外观页的岛体大小不生效。
+        eframe::set_root_viewport_scale(app.settings.island_scale());
         #[cfg(windows)]
         let native = {
             let mut window = daozai::native::Window::new(cc);
@@ -445,7 +446,7 @@ impl Shell {
             mac,
             #[cfg(any(windows, target_os = "macos"))]
             autostart: Default::default(),
-            #[cfg(windows)]
+            #[cfg(any(windows, target_os = "macos"))]
             bt_rx: None,
             bt: Vec::new(),
             bt_ready: false,
@@ -582,9 +583,17 @@ impl Shell {
         let origin=self.mac.logical_origin().unwrap_or(origin);
         let desktop_cursor=desktop_cursor();
         // Windows 的原生坐标是物理像素，需要除以 ppp；macOS 的 NSEvent / NSWindow
-        // 都是逻辑点，直接相减即可。之前误除 ppp 导致悬停坐标永远落在窗口外。
+        // 是 AppKit 点，开启主窗口缩放后还要再除以 root scale 才是 egui 逻辑点。
         #[cfg(target_os = "macos")]
-        let cursor=desktop_cursor.map(|(x,y)|Pos2::new(x as f32-origin.x,y as f32-origin.y));
+        let mac_scale={
+            let scale=eframe::root_viewport_scale();
+            if scale.is_finite() && scale>0.0 {scale} else {1.0}
+        };
+        #[cfg(target_os = "macos")]
+        let cursor=desktop_cursor.map(|(x,y)|Pos2::new(
+            (x as f32-origin.x)/mac_scale,
+            (y as f32-origin.y)/mac_scale,
+        ));
         #[cfg(not(target_os = "macos"))]
         let cursor=desktop_cursor.map(|(x,y)|Pos2::new(x as f32/ppp-origin.x,y as f32/ppp-origin.y));
         #[cfg(windows)]
@@ -595,7 +604,10 @@ impl Shell {
             egui::Rect::from_min_max(Pos2::new(b.left as f32/ppp-origin.x,b.top as f32/ppp-origin.y),Pos2::new(b.right as f32/ppp-origin.x,b.bottom as f32/ppp-origin.y))
         });
         #[cfg(target_os = "macos")]
-        let screen=self.mac.screen_rect();
+        let screen=self.mac.screen_rect().map(|r|egui::Rect::from_min_size(
+            Pos2::new(r.min.x/mac_scale,r.min.y/mac_scale),
+            egui::vec2(r.width()/mac_scale,r.height()/mac_scale),
+        ));
         #[cfg(all(not(windows), not(target_os = "macos")))]
         let screen=None;
         #[cfg(windows)]
@@ -757,7 +769,7 @@ impl eframe::App for Shell {
         if self.media_fast_until.is_some_and(|until|Instant::now()>=until){self.media_fast_until=None;}
         self.media_enabled.set_interval(if self.media_fast_until.is_some(){smtc::POLL_FAST}else{self.app.media_poll_interval()});
         // 设置里改了岛体大小：下一帧起主窗口按新倍率栅格化，定位逻辑随像素比变化同步调整画布。
-        #[cfg(windows)] eframe::set_root_viewport_scale(self.app.settings.island_scale());
+        eframe::set_root_viewport_scale(self.app.settings.island_scale());
         #[cfg(windows)]
         let foreground_changed=self.native.as_mut().is_some_and(|window|window.take_foreground_change());
         #[cfg(windows)]
@@ -840,6 +852,8 @@ impl eframe::App for Shell {
             app::WIN_W,
             app::CANVAS_W,
             app::WIN_H,
+            eframe::root_viewport_scale(),
+            self.app.placement_offset(),
         ) && !self.placed {
             self.placed=true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
@@ -994,6 +1008,22 @@ impl eframe::App for Shell {
                     }
                 }
             }
+        }
+        #[cfg(target_os = "macos")]
+        {
+            // macOS 只做只读蓝牙设备列表：system_profiler 报已连接设备，电量/2.4G 接收器不支持。
+            let wireless_on=self.app.module_on(app::BLUETOOTH_PAGE);
+            if self.app.settings.bluetooth_notifications || wireless_on {
+                if self.bt_rx.is_none() {self.bt_rx=Some(daozai::bt::spawn(self.app.wireless_compat_store()));}
+            } else {
+                self.bt_rx=None;
+                self.bt.clear();
+                self.bt_ready=false;
+            }
+            if let Some(service)=&self.bt_rx {
+                while let Ok(found)=service.rx.try_recv(){ self.bt=found; self.bt_ready=true; }
+            }
+            self.receivers.clear();
         }
         if let Some((message,rx))=&self.seek_rx {
             if let Some(success)=match rx.try_recv(){Ok(success)=>Some(success),Err(std::sync::mpsc::TryRecvError::Disconnected)=>Some(false),Err(_)=>None}{
@@ -1326,7 +1356,7 @@ impl eframe::App for Shell {
                 Cmd::Open(p) => {if let Err(e)=open_path(&p){self.app.say(e);}},
                 Cmd::OpenUrl(url)=>{
                     if let Some(url)=daozai::mail::web_url(&url) {
-                        if open_path(std::path::Path::new(&url)).is_err(){self.app.say(daozai::tr!("无法打开默认浏览器，请检查 Windows 默认应用设置", "Could not open the browser. Check the Windows default apps."));}
+                        if open_path(std::path::Path::new(&url)).is_err(){self.app.say(daozai::tr!("无法打开默认浏览器，请检查系统默认应用设置", "Could not open the browser. Check the system default apps."));}
                     }
                 },
                 Cmd::CalendarImport=>{
@@ -1350,7 +1380,7 @@ impl eframe::App for Shell {
                     ctx.input_mut(|i| i.pointer=Default::default());
                 },
                 Cmd::DisconnectNotifications=>{#[cfg(windows)]{self.incoming=None;self.app.settings.read_notifications=false;self.app.settings.save();self.app.listener_status=daozai::tr!("已断开，不再读取 Windows 通知", "Disconnected from Windows notifications").into();}},
-                Cmd::Reveal(p)=>{let _=daozai::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));},
+                Cmd::Reveal(p)=>{let _=reveal_path(&p);},
                 Cmd::QuotaChooseFile=>{
                     match file_dialog::pick_files_for(daozai::tr!("选择 AI 账号的登录 JSON 文件", "Choose the AI account sign-in JSON file"),false){Ok(files)=>if let Some(path)=files.into_iter().next(){self.app.quota_set_source(path);},Err(_)=>self.app.say(daozai::tr!("无法选择登录文件", "Could not select the sign-in file"))}
                 },
@@ -1368,19 +1398,41 @@ impl eframe::App for Shell {
                 },
                 Cmd::SetVolume(v)=>{
                     #[cfg(windows)] daozai::system::set_volume(v);
+                    #[cfg(target_os = "macos")] {daozai::macos_media::set_system_volume(v);}
                     self.volume_quiet=PollClock::now();
                 },
                 Cmd::ToggleMute=>{
                     #[cfg(windows)] daozai::system::toggle_mute();
+                    #[cfg(target_os = "macos")] {
+                        let muted=daozai::macos_media::system_muted().unwrap_or(false);
+                        daozai::macos_media::set_system_muted(!muted);
+                    }
                     self.volume_quiet=PollClock::now();
                 },
-                Cmd::Copy(text)=>{ctx.copy_text(text);self.app.say(daozai::tr!("已复制", "Copied"));},
+                Cmd::Copy(text)=>{
+                    // macOS 走带来源标记的复制，避免历史项被监听器当成新复制再记一遍。
+                    #[cfg(target_os="macos")]
+                    let copied=daozai::clipboard::copy_history(&text);
+                    #[cfg(not(target_os="macos"))]
+                    { ctx.copy_text(text); }
+                    #[cfg(target_os="macos")]
+                    if !copied { ctx.copy_text(text); }
+                    self.app.say(daozai::tr!("已复制", "Copied"));
+                },
                 Cmd::Notify(title,body,sound)=>{
                     #[cfg(windows)] {
                         if sound==app::NotificationSound::Health {daozai::tray::play_health_sound();}
                         if let Some(tray)=&self.tray {
                             tray.notify(App::notification_title(&title),App::notification_body(&title,&body).as_ref(),sound==app::NotificationSound::System);
                         }
+                    }
+                    #[cfg(target_os = "macos")] {
+                        let notification_title=App::notification_title(&title);
+                        let notification_body=App::notification_body(&title,&body);
+                        let sound=if sound==app::NotificationSound::System {" sound name \"default\""} else {""};
+                        let script=format!("display notification \"{}\" with title \"{}\"{}",
+                            applescript_escape(&notification_body),applescript_escape(notification_title),sound);
+                        let _=daozai::child_process::spawn(std::process::Command::new("osascript").arg("-e").arg(script));
                     }
                 },
                 cmd @ (Cmd::RequestNotifications|Cmd::RequestQqNotifications)=>{
@@ -1784,8 +1836,36 @@ fn open_path_result(p:&std::path::Path,result:windows::core::Result<()>,choose:i
     }
 }
 
-#[cfg(not(windows))]
+#[cfg(target_os = "macos")]
+fn applescript_escape(text:&str)->String {
+    text.replace('\\',"\\\\").replace('"',"\\\"").replace(['\r','\n']," ")
+}
+
+#[cfg(target_os = "macos")]
+fn open_path(p: &std::path::Path)->Result<(),String> {
+    daozai::child_process::spawn(std::process::Command::new("open").arg(p))
+        .map(|_| ())
+        .map_err(|_| daozai::tr!("无法打开，请检查文件位置和默认应用", "Could not open. Check the file location and default apps.").into())
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
 fn open_path(_p: &std::path::Path)->Result<(),String> {Ok(())}
+
+#[cfg(windows)]
+fn reveal_path(p: &std::path::Path)->Result<(),String> {
+    let _=daozai::child_process::spawn(std::process::Command::new("explorer.exe").arg(format!("/select,{}",p.display())));
+    Ok(())
+}
+
+#[cfg(target_os = "macos")]
+fn reveal_path(p: &std::path::Path)->Result<(),String> {
+    daozai::child_process::spawn(std::process::Command::new("open").arg("-R").arg(p))
+        .map(|_| ())
+        .map_err(|_| daozai::tr!("无法在访达中显示该文件", "Could not reveal the file in Finder").into())
+}
+
+#[cfg(all(not(windows), not(target_os = "macos")))]
+fn reveal_path(_p: &std::path::Path)->Result<(),String> {Ok(())}
 
 #[cfg(all(test,windows))]
 mod open_path_tests {
