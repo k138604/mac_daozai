@@ -117,10 +117,29 @@ cargo test   --target aarch64-apple-darwin
 
 差异与风险：
 
-- winit 的 `AlwaysOnTop` 在 macOS 文档里只承诺「高于普通窗口」，是否压住菜单栏、是否能在全屏 App 之上显示，需要在 M4 上实测。若不够，用 `objc2-app-kit` 直接设置 `NSWindow.level`（`NSStatusWindowLevel` 或更高整数值），并提供用户开关，避免默认遮挡系统 UI。
+- ~~winit 的 `AlwaysOnTop` 是否压住菜单栏需在 M4 上实测。~~ **M0 已实测**：`with_always_on_top()` 在 macOS 上把 `NSWindow.level` 设为 **24**（`NSMainMenuWindowLevel`，与菜单栏同级），无需额外 AppKit 代码即可置顶；25 / 100 也能写入并读回，作为「压过菜单栏」的可选档位保留。全屏 App 之上的表现仍需在带刘海机型复核。
 - `with_taskbar(false)` 在 macOS 不产生 Dock 图标隐藏效果；是否出现在 Dock 由 `LSUIElement` 或运行时 `NSApp.setActivationPolicy(.accessory)` 决定。首版建议设为 accessory，仅通过菜单栏图标管理。
 - 无边框窗口在 macOS 默认仍可能参与「窗口切换」和 Mission Control，需要用 `NSWindow.collectionBehavior` 调整；这属于实测项。
 - `with_transparent(true)` + `clear_color` 透明可保留，但 macOS 的窗口圆角/阴影与 Windows 不同，皮肤绘制需做视觉验收。
+
+### M0 实测记录（2026-12-08，M4 Mac mini + 外接 5K）
+
+原型在 `tools/macos-shell-proto`，用真实的 eframe 0.31 + objc2-app-kit 在目标机编译运行；`--probe` 模式可无界面复现下列断言，源码与复现命令见[原型说明](../../tools/macos-shell-proto/README.md)。
+
+| 验证项 | 结果 |
+| --- | --- |
+| 编译 | `cargo build --target aarch64-apple-darwin` 通过，无警告 |
+| winit 置顶 | `with_always_on_top()` 设出的 `NSWindow.level` 实测为 **24**；3 / 25 / 100 逐个设置并读回一致 |
+| 透明与形状 | `isOpaque=false`、`hasShadow=false`，渲染为顶部居中圆角胶囊；320×82 pt 在 Retina 下截图为 640×164 px |
+| 鼠标穿透 | `setIgnoresMouseEvents` 开/关读回分别为 true / false |
+| 定位算法 | 本机无刘海、真实 `safeAreaInsets.top=0`；注入 `M0_FAKE_SAFE_TOP=47` 后，对齐安全区的窗口 y 由 1358 变为 1311，恰好上移 47 pt |
+| 上屏 | 窗口出现在主屏顶部中央，`CGWindowList` 读到 layer=24，全屏截图确认可见 |
+
+三个新增结论：
+
+1. **命令行二进制要显式激活一次**，窗口才会真正上屏（原型调用 `NSApp.activate()`）；打包成 `.app` 后交给 `LSUIElement` / accessory 策略，M1 再验证。
+2. **egui 默认字体不含中文字形**，原型中的中文全部显示为方框。正式版必须注册中文字体（系统 PingFang 或随包 Noto Sans SC），列为 M1 阻塞项。
+3. **本机是 Mac mini M4 + 5K 外接屏，没有物理刘海**，因此摄像头遮挡、全屏 App 之上的表现仍需在带刘海的 MacBook Pro 上复核。截图链路上 `CGWindowListCreateImage` 在 macOS 15 已废弃，改用 `screencapture -l <window-id>` 或 ScreenCaptureKit。
 
 ### 刘海定位
 
