@@ -23,15 +23,6 @@ fn login_request(value:Value)->Result<(String,String),String>{
     }
     Ok((state.into(),link.into()))
 }
-#[cfg(windows)]
-fn open_browser(url:&str)->Result<(),String>{
-    use windows::{core::{w,PCWSTR},Win32::UI::{Shell::ShellExecuteW,WindowsAndMessaging::SW_SHOWNORMAL}};
-    let wide=url.encode_utf16().chain(Some(0)).collect::<Vec<_>>();
-    let result=unsafe{ShellExecuteW(None,w!("open"),PCWSTR(wide.as_ptr()),PCWSTR::null(),PCWSTR::null(),SW_SHOWNORMAL)};
-    if result.0 as isize<=32{return Err("无法打开默认浏览器，请检查 Windows 默认应用设置".into());}
-    Ok(())
-}
-#[cfg(not(windows))]
 fn open_browser(_url:&str)->Result<(),String>{Err("WorkBuddy 登录暂仅支持 Windows".into())}
 
 pub(super) fn connect(expected:Option<&str>,cancel:Arc<AtomicBool>)->Result<(String,Snapshot),String>{

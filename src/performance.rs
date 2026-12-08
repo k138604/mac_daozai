@@ -3,11 +3,6 @@ use eframe::egui;
 use std::collections::VecDeque;
 use std::time::{Duration, Instant};
 
-#[cfg(windows)]
-mod windows;
-#[cfg(windows)]
-pub(crate) use windows::start_cpu_probe;
-#[cfg(target_os = "macos")]
 mod macos;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -259,7 +254,6 @@ pub(crate) struct Reading {
 pub(crate) const LIST_LEN: usize = 10;
 
 impl Reading {
-    #[cfg(any(windows, target_os = "macos"))]
     fn clear_temperatures(&mut self) {
         self.cpu_temp = None;
         self.cpu_package_temp = false;
@@ -302,11 +296,9 @@ impl Reading {
     }
 }
 
-#[cfg(any(windows, test))]
 #[derive(Default)]
 struct CpuPowerHold(Option<(Instant, f32)>);
 
-#[cfg(any(windows, test))]
 impl CpuPowerHold {
     fn observe(&mut self, at: Instant, watts: Option<f32>) {
         if let Some(watts) = watts.filter(|w| w.is_finite() && *w > 0.) {
@@ -331,15 +323,10 @@ pub(crate) struct Monitor {
     /// CPU、内存详情的程序列表滚过了几名；`list_view` 记着是哪一页的，换页时回到顶部。
     pub list_first: usize,
     pub list_view: View,
-    #[cfg(any(windows, target_os = "macos"))]
     worker: Option<Worker>,
-    #[cfg(any(windows, target_os = "macos"))]
     temperature_since: Option<Instant>,
-    #[cfg(windows)]
-    cpu_power_hold: CpuPowerHold,
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 struct Worker {
     stop: std::sync::mpsc::Sender<()>,
     visible: std::sync::Arc<std::sync::atomic::AtomicBool>,
@@ -348,7 +335,6 @@ struct Worker {
     power: std::sync::Arc<std::sync::atomic::AtomicU16>,
     samples: std::sync::Arc<std::sync::Mutex<VecDeque<(Instant, Reading)>>>,
 }
-#[cfg(any(windows, target_os = "macos"))]
 impl Worker {
     fn start(ctx: egui::Context, visible: bool, read_temperature: bool) -> Self {
         use std::sync::{
@@ -367,9 +353,6 @@ impl Worker {
         let power = Arc::new(AtomicU16::new(0));
         let wants_power = Arc::clone(&power);
         std::thread::spawn(move || {
-            #[cfg(windows)]
-            let mut sampler = windows::Sampler::default();
-            #[cfg(target_os = "macos")]
             let mut sampler = macos::Sampler::default();
             loop {
                 let at = Instant::now();
@@ -393,7 +376,6 @@ impl Worker {
         Self { stop, visible, detail, temperature, power, samples }
     }
 }
-#[cfg(any(windows, target_os = "macos"))]
 impl Drop for Worker {
     fn drop(&mut self) {
         let _ = self.stop.send(());
@@ -408,7 +390,6 @@ impl Monitor {
     }
 
     pub fn tick_requested(&mut self, enabled: bool, visible: bool, detail: bool, temperature: bool, power: u16, ctx: &egui::Context) {
-        #[cfg(any(windows, target_os = "macos"))]
         {
             if !enabled {
                 if self.worker.take().is_some() {
@@ -416,11 +397,6 @@ impl Monitor {
                     self.history.clear();
                 }
                 self.temperature_since = None;
-                #[cfg(windows)]
-                {
-                    self.cpu_power_hold = CpuPowerHold::default();
-                    self.latest.cpu_watts = None;
-                }
                 return;
             }
             if temperature {
@@ -439,26 +415,17 @@ impl Monitor {
             let mut queue = worker.samples.lock().unwrap();
             // 开关切换时，已经启动的采样可能仍带着上一次开启时的温度。
             for (at, reading) in queue.iter_mut() {
-                #[cfg(windows)]
-                self.cpu_power_hold.observe(*at, reading.cpu_watts);
                 if self.temperature_since.is_none_or(|since| *at < since) {
                     reading.clear_temperatures();
                 }
             }
             let now = Instant::now();
-            #[cfg(windows)]
-            let held_watts = self.cpu_power_hold.value(now);
             let Some((_, last)) = queue.back() else {
-                #[cfg(windows)]
-                { self.latest.cpu_watts = held_watts; }
                 return;
             };
             let previous = std::mem::replace(&mut self.latest, last.clone());
             self.latest.keep_lists(previous);
             // Keep only raw readings in history; hold is for the current UI, not the samples.
-            #[cfg(windows)]
-            { self.latest.cpu_watts = held_watts; }
-            self.history.extend(queue.drain(..));
             while self
                 .history
                 .front()
@@ -467,104 +434,9 @@ impl Monitor {
                 self.history.pop_front();
             }
         }
-        #[cfg(not(any(windows, target_os = "macos")))]
-        let _ = (enabled, visible, detail, temperature, power, ctx);
     }
 }
 
-#[cfg(all(windows, test))]
-mod tests {
-    use super::*;
-    use ::windows::Win32::{
-        Foundation::FILETIME,
-        System::Threading::{GetCurrentProcess, GetProcessTimes},
-    };
-
-    fn cpu_seconds() -> f64 {
-        let (mut created, mut ended, mut kernel, mut user) = Default::default();
-        unsafe { GetProcessTimes(GetCurrentProcess(), &mut created, &mut ended, &mut kernel, &mut user) }.unwrap();
-        let ticks = |t: FILETIME| u64::from(t.dwHighDateTime) << 32 | u64::from(t.dwLowDateTime);
-        (ticks(kernel) + ticks(user)) as f64 / 1e7
-    }
-
-    #[test]
-    fn collapsed_readings_keep_the_last_program_lists() {
-        let program = |name: &str| Process { name: name.into(), cpu: 1., memory: 1, ..Default::default() };
-        let open = Reading { by_cpu: vec![program("a")], by_memory: vec![program("b")], memory_cache: Some(5), ..Default::default() };
-        let mut collapsed = Reading::default();
-        collapsed.keep_lists(open.clone());
-        assert_eq!((collapsed.by_cpu.clone(), collapsed.by_memory.clone(), collapsed.memory_cache), (open.by_cpu.clone(), open.by_memory.clone(), Some(5)));
-        let mut warming = Reading { by_memory: vec![program("c")], ..Default::default() };
-        warming.keep_lists(open.clone());
-        assert_eq!((warming.by_memory[0].name.as_str(), warming.by_cpu.clone()), ("c", open.by_cpu.clone()));
-        let mut fresh = Reading { by_memory: vec![program("c")], by_cpu: vec![program("d")], ..Default::default() };
-        fresh.keep_lists(open);
-        assert_eq!(fresh.by_cpu[0].name, "d");
-    }
-
-    #[test]
-    fn performance_temperature_switch_clears_cached_and_pending_values() {
-        use std::sync::{atomic::{AtomicBool, AtomicU16, Ordering}, mpsc, Arc, Mutex};
-        let (stop, _stopped) = mpsc::channel();
-        let queue = Arc::new(Mutex::new(VecDeque::new()));
-        let temperature = Arc::new(AtomicBool::new(false));
-        let mut monitor = Monitor {
-            worker: Some(Worker {
-                stop,
-                visible: Arc::new(AtomicBool::new(false)),
-                detail: Arc::new(AtomicBool::new(false)),
-                temperature: Arc::clone(&temperature),
-                power: Arc::new(AtomicU16::new(0)),
-                samples: Arc::clone(&queue),
-            }),
-            ..Default::default()
-        };
-        let ctx = egui::Context::default();
-        let reading = Reading { cpu: Some(40.), cpu_temp: Some(55.), gpu_temp: Some(65.), ..Default::default() };
-        monitor.tick(true, false, false, true, &ctx);
-        let at = Instant::now();
-        queue.lock().unwrap().push_back((at, reading.clone()));
-        monitor.tick(true, false, false, true, &ctx);
-        assert!(temperature.load(Ordering::Relaxed));
-        assert_eq!((monitor.latest.cpu_temp, monitor.latest.gpu_temp), (Some(55.), Some(65.)));
-
-        monitor.tick(true, false, false, false, &ctx);
-        assert!(!temperature.load(Ordering::Relaxed));
-        assert_eq!((monitor.latest.cpu, monitor.latest.cpu_temp, monitor.latest.gpu_temp), (Some(40.), None, None));
-        assert!(monitor.history.iter().all(|(_, r)| r.cpu == Some(40.) && r.cpu_temp.is_none() && r.gpu_temp.is_none()));
-
-        // 此份采样在关闭前启动，直到重新开启时才提交结果。
-        queue.lock().unwrap().push_back((at, reading.clone()));
-        monitor.tick(true, false, false, true, &ctx);
-        assert_eq!((monitor.latest.cpu, monitor.latest.cpu_temp, monitor.latest.gpu_temp), (Some(40.), None, None));
-        queue.lock().unwrap().push_back((Instant::now(), reading));
-        monitor.tick(true, false, false, true, &ctx);
-        assert_eq!((monitor.latest.cpu_temp, monitor.latest.gpu_temp), (Some(55.), Some(65.)));
-    }
-
-    #[test]
-    #[ignore = "单独运行以测量实际系统采样的 CPU 时间"]
-    fn continuous_sampling_cost() {
-        let ctx = egui::Context::default();
-        let mut monitor = Monitor::default();
-        monitor.tick(true, false, false, true, &ctx);
-        std::thread::sleep(Duration::from_secs(3));
-        monitor.tick(true, false, false, true, &ctx);
-        let wall = Instant::now();
-        let cpu = cpu_seconds();
-        std::thread::sleep(Duration::from_secs(45));
-        monitor.tick(true, true, true, true, &ctx);
-        let elapsed = wall.elapsed().as_secs_f64();
-        let used = cpu_seconds() - cpu;
-        let count = monitor.history.iter().filter(|(t, _)| *t >= wall).count();
-        println!(
-            "elapsed={elapsed:.3} cpu_seconds={used:.4} one_core_pct={:.3} samples={count}",
-            100. * used / elapsed
-        );
-        assert!((43..=46).contains(&count));
-        assert!(monitor.latest.cpu.is_some() && monitor.latest.memory.is_some());
-    }
-}
 
 #[cfg(test)]
 #[test]

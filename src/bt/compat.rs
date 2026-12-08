@@ -6,8 +6,6 @@ use std::{
 };
 
 const PACKAGE_ID: &str = "daozai.wireless-receivers";
-#[cfg(windows)]
-const BUILTIN: &[u8] = include_bytes!("../../assets/builtin-usb-receivers.json");
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(super) enum BatteryProtocol {
@@ -89,13 +87,6 @@ impl Package {
         &self.version
     }
 
-    #[cfg(all(windows, feature = "sdk-js"))]
-    pub(crate) fn receivers(&self) -> impl ExactSizeIterator<Item = ((u16, u16), &str)> {
-        self.table
-            .0
-            .iter()
-            .map(|(&id, info)| (id, info.name.as_str()))
-    }
 
     pub(super) fn receiver_name(&self, hardware: &str) -> Option<&str> {
         self.table.receiver_name(hardware)
@@ -176,14 +167,6 @@ impl ReceiverTable {
     }
 }
 
-#[cfg(windows)]
-pub(super) fn builtin_receivers() -> &'static ReceiverTable {
-    static TABLE: std::sync::OnceLock<ReceiverTable> = std::sync::OnceLock::new();
-    TABLE.get_or_init(|| {
-        let rows = serde_json::from_slice(BUILTIN).expect("内置接收器识别表应使用有效的 JSON");
-        ReceiverTable::new(rows).expect("内置接收器识别表应包含有效的设备数据")
-    })
-}
 
 fn usb_id(hex: &str) -> Option<u16> {
     if hex.len() != 4 || !hex.bytes().all(|byte| byte.is_ascii_hexdigit()) {
@@ -207,21 +190,8 @@ pub struct Store(
 );
 
 impl Store {
-    #[cfg(windows)]
-    pub(crate) fn with_component(mut self, component: super::halo_component::Component) -> Self {
-        self.1 = Some(component);
-        self
-    }
 
-    #[cfg(windows)]
-    pub(super) fn component(&self) -> Option<&super::halo_component::Component> {
-        self.1.as_ref()
-    }
 
-    #[cfg(windows)]
-    pub(super) fn airpods_enabled(&self) -> bool {
-        self.package().is_some() && self.component().is_some_and(|component| component.status().enabled)
-    }
 
     #[cfg(any(test, all(windows, feature = "sdk-js")))]
     pub(crate) fn set(&self, package: Option<Package>) {
@@ -236,10 +206,6 @@ impl Store {
     }
 }
 
-#[cfg(all(windows, test))]
-pub(super) fn builtin_data() -> Vec<serde_json::Value> {
-    serde_json::from_slice(BUILTIN).unwrap()
-}
 
 #[cfg(test)]
 mod tests {

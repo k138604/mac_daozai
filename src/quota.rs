@@ -575,7 +575,6 @@ fn http_agent_with_connect_timeout(timeout:Duration)->ureq::Agent{
 }
 /// macOS 系统代理：读取「系统设置 → 网络 → 代理」里的 HTTP/HTTPS 代理。
 /// `scutil` 是系统自带命令，不需要额外依赖或辅助功能权限。
-#[cfg(target_os = "macos")]
 pub(crate) fn system_proxy()->Option<String>{
     use std::process::Command;
     let output=Command::new("scutil").arg("--proxy").output().ok()?;

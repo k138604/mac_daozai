@@ -266,16 +266,6 @@ mod tests {
         let customized=customized.to_string();fs::write(&settings_path,&customized).unwrap();install_code_collector(&path).unwrap();assert_eq!(fs::read_to_string(&settings_path).unwrap(),customized);
         let custom=json!({"statusLine":{"type":"command","command":"my-existing-statusline"},"padding":2}).to_string();fs::write(&settings_path,&custom).unwrap();assert!(install_code_collector(&path).is_err());assert_eq!(fs::read_to_string(&settings_path).unwrap(),custom);let _=fs::remove_dir_all(dir);
     }
-    #[cfg(windows)]
-    #[test]
-    fn local_statusline_collector_saves_only_quota_fields(){
-        use std::{io::Write,process::{Command,Stdio}};use std::os::windows::process::CommandExt;
-        let dir=dir();let path=code_fixture(&dir);install_code_collector(&path).unwrap();
-        let mut child=Command::new("powershell.exe").args(["-NoProfile","-NonInteractive","-ExecutionPolicy","Bypass","-File"]).arg(dir.join(COLLECTOR)).creation_flags(0x08000000).stdin(Stdio::piped()).stdout(Stdio::null()).stderr(Stdio::piped()).spawn().unwrap();
-        let input=json!({"model":{"display_name":"Claude"},"transcript_path":"private-chat-path","messages":["private-chat-content"],"rate_limits":{"five_hour":{"used_percentage":12.5,"resets_at":chrono::Utc::now().timestamp()+1000}}});
-        child.stdin.take().unwrap().write_all(input.to_string().as_bytes()).unwrap();let output=child.wait_with_output().unwrap();assert!(output.status.success(),"{}",String::from_utf8_lossy(&output.stderr));
-        let raw=fs::read_to_string(&path).unwrap();assert!(!raw.contains("private-chat"));let data=read_json(&path).unwrap();assert_eq!(data["account"],"code-user");assert_eq!(data["rate_limits"]["five_hour"]["used_percentage"],12.5);assert!(fetch(&account(path.clone(),code_slot(&path).unwrap())).is_ok());let _=fs::remove_dir_all(dir);
-    }
     #[test]
     fn local_desktop_history_works_without_a_login_token_and_keeps_the_record_time(){
         let dir=std::env::temp_dir().join(format!("daozai-local-claude-{}",std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_nanos()));

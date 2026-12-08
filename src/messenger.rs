@@ -3,16 +3,6 @@ use crate::{model::Settings,paint::Card};
 use eframe::egui;
 use std::collections::HashMap;
 
-#[cfg(windows)]
-pub mod windows;
-#[cfg(windows)]
-mod qq;
-#[cfg(windows)]
-pub(crate) mod desktop;
-#[cfg(windows)]
-pub(crate) mod trust;
-#[cfg(windows)]
-pub use windows::{Runtime,ToastAccounts,TaskbarEvent};
 
 #[derive(Clone,Copy,Debug,PartialEq,Eq,Hash)]
 pub enum Messenger {Wechat,Qq,WeCom,Feishu,DingTalk}
@@ -37,8 +27,6 @@ pub struct Adapter {
     pub(crate) enabled:fn(&Settings)->bool,
     pub(crate) tray_enabled:fn(&Settings)->bool,
     pub(crate) paint_icon:fn(&Card<'_>,f32,f32),
-    #[cfg(windows)]
-    pub(crate) native:&'static windows::NativeAdapter,
 }
 
 const WECHAT:Adapter=Adapter{

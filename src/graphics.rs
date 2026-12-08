@@ -7,18 +7,11 @@
 /// 兼容图形后端（低功耗显卡优先）：指定 Direct3D 12 或 Vulkan。
 fn compatible(mut options:eframe::NativeOptions,backends:eframe::wgpu::Backends)->eframe::NativeOptions {
     options.renderer=eframe::Renderer::Wgpu;
-    #[cfg(all(windows, feature = "sdk-material"))]
-    if backends!=eframe::wgpu::Backends::DX12 {options.wgpu_options.direct_composition=false;}
     if let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=&mut options.wgpu_options.wgpu_setup {
         setup.instance_descriptor.backends=backends;
         setup.power_preference=power_preference(std::env::var("DAOZAI_GPU").ok().as_deref());
         // DX12 在一块显卡上渲染、再交给另一块显卡驱动的屏幕显示时，部分驱动（AMD 核显 + 独显直连，#351）
         // 每次呈现都会泄漏几百 KB 进程内存。优先用驱动岛所在屏幕的显卡，避开跨显卡呈现。
-        #[cfg(windows)]
-        if backends==eframe::wgpu::Backends::DX12 {
-            let prefer_high=setup.power_preference==eframe::wgpu::PowerPreference::HighPerformance;
-            setup.native_adapter_selector=Some(std::sync::Arc::new(move|adapters,surface|select_display_adapter(adapters,surface,prefer_high)));
-        }
         // 默认的 Performance 让 DX12 分配器按 256MB 显存块 + 64MB 上传块预留。核显没有独立显存，
         // 这些都算进岛仔进程内存（实测 60MB → 530MB）。岛仔的纹理只有几 MB，按小块分配即可。
         let base=setup.device_descriptor.clone();
@@ -46,48 +39,10 @@ fn pick_adapter(fits:&[AdapterFit],prefer_high:bool)->Option<usize> {
     })
 }
 
-#[cfg(windows)]
-fn select_display_adapter(adapters:&[eframe::wgpu::Adapter],surface:Option<&eframe::wgpu::Surface<'_>>,prefer_high:bool)->Result<eframe::wgpu::Adapter,String> {
-    let usable:Vec<&eframe::wgpu::Adapter>=adapters.iter()
-        .filter(|adapter|surface.is_none_or(|surface|adapter.is_surface_supported(surface)))
-        .collect();
-    let island=island_monitor();
-    let fits:Vec<AdapterFit>=usable.iter().map(|adapter|{
-        let kind=adapter.get_info().device_type;
-        let monitors=adapter_monitors(adapter);
-        AdapterFit{
-            owns_island_display:island.is_some_and(|island|monitors.contains(&island)),
-            drives_display:!monitors.is_empty(),
-            integrated:kind==eframe::wgpu::DeviceType::IntegratedGpu,
-            discrete:kind==eframe::wgpu::DeviceType::DiscreteGpu,
-        }
-    }).collect();
-    let index=pick_adapter(&fits,prefer_high).ok_or_else(||"没有能显示到岛仔窗口的 DX12 显卡".to_string())?;
-    Ok(usable[index].clone())
-}
 
 /// 设置里选定的岛体屏幕（未选时为主屏）的 HMONITOR。
-#[cfg(windows)]
-pub(crate) fn island_monitor()->Option<isize> {
-    use windows::Win32::{Foundation::POINT,Graphics::Gdi::{MonitorFromPoint,MONITOR_DEFAULTTOPRIMARY}};
-    let displays=daozai::display_layout::connected();
-    let display=daozai::display_layout::selected(&displays,&daozai::model::Settings::load().display_id)?;
-    let b=display.bounds;
-    let center=POINT{x:b.left+(b.right-b.left)/2,y:b.top+(b.bottom-b.top)/2};
-    let monitor=unsafe{MonitorFromPoint(center,MONITOR_DEFAULTTOPRIMARY)};
-    (!monitor.is_invalid()).then_some(monitor.0 as isize)
-}
 
 /// 这块 DX12 显卡当前驱动的屏幕。
-#[cfg(windows)]
-pub(crate) fn adapter_monitors(adapter:&eframe::wgpu::Adapter)->Vec<isize> {
-    let Some(raw)=(unsafe{adapter.as_hal::<eframe::wgpu::hal::api::Dx12,_,_>(|hal|hal.map(|adapter|adapter.raw_dxgi_adapter().clone()))}) else {return Vec::new()};
-    (0..).map_while(|index|unsafe{raw.EnumOutputs(index)}.ok())
-        .filter_map(|output|unsafe{output.GetDesc()}.ok())
-        .filter(|desc|desc.AttachedToDesktop.as_bool())
-        .map(|desc|desc.Monitor.0 as isize)
-        .collect()
-}
 
 /// 排障用：`DAOZAI_GPU=high` 在双显卡电脑上改用独立显卡，其余情况沿用低功耗显卡。
 fn power_preference(value:Option<&str>)->eframe::wgpu::PowerPreference {
@@ -103,7 +58,6 @@ fn small_memory_blocks(descriptor:eframe::wgpu::DeviceDescriptor<'static>)->efra
 }
 
 /// macOS 没有 DX12 / Vulkan，兼容后端直接用 Metal；失败仍交回外层的 OpenGL 兜底。
-#[cfg(not(windows))]
 fn launch_compatible(options:eframe::NativeOptions,launch:&mut impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
     daozai::renderer::set_compat_active(true);
     let result=launch(compatible(options,eframe::wgpu::Backends::METAL));
@@ -112,10 +66,6 @@ fn launch_compatible(options:eframe::NativeOptions,launch:&mut impl FnMut(eframe
 }
 
 /// 兼容渲染优先使用 Direct3D 12，普通启动失败后交给外层尝试 OpenGL。
-#[cfg(windows)]
-fn launch_compatible(options:eframe::NativeOptions,launch:&mut impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
-    launch_compatible_with(daozai::renderer::compat_prefers_vulkan(),options,launch)
-}
 
 /// `prefer_vulkan`：Direct3D 12 在这台电脑上内存失控过（见 `renderer::request_backend_fallback`），先用 Vulkan。
 fn launch_compatible_with(prefer_vulkan:bool,options:eframe::NativeOptions,launch:&mut impl FnMut(eframe::NativeOptions)->eframe::Result<()>)->eframe::Result<()> {
@@ -126,15 +76,6 @@ fn launch_compatible_with(prefer_vulkan:bool,options:eframe::NativeOptions,launc
         }
     }
     let first=launch(compatible(options.clone(),eframe::wgpu::Backends::DX12));
-    #[cfg(all(windows, feature = "sdk-material"))]
-    let first=match first {
-        Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::DirectComposition(_))) if options.wgpu_options.direct_composition=>{
-            let mut fallback=options.clone();
-            fallback.wgpu_options.direct_composition=false;
-            launch(compatible(fallback,eframe::wgpu::Backends::DX12))
-        }
-        result=>result,
-    };
     // Direct3D 12 失败后不再自动尝试 Vulkan：装了多个虚拟显示适配器的机器上，
     // vulkan-1.dll 会在枚举时进程级崩溃（0xc0000005），Rust 的错误捕获接不住。
     // 把错误交回 run_with 的 OpenGL 兜底；Vulkan 仅在 prefer_vulkan 时显式启用。
@@ -164,30 +105,14 @@ fn run_with_renderer(renderer:&str,options:eframe::NativeOptions,mut launch:impl
         });
     }
     let forced=renderer.eq_ignore_ascii_case("wgpu");
-    #[cfg(all(windows, feature = "sdk-js", feature = "sdk-material"))]
-    let compat_enabled=daozai::renderer::compat_requested();
     #[cfg(not(all(windows, feature = "sdk-js", feature = "sdk-material")))]
     let compat_enabled=!forced && daozai::renderer::compat_requested();
     let compat_first=forced || compat_enabled;
-    #[cfg(all(windows, feature = "sdk-material"))]
-    let options={
-        let mut options=options;
-        let debug=daozai::material::debug_requested();
-        #[cfg(feature="sdk-js")]
-        let installed=compat_enabled && !daozai::material::falling_back() && !debug
-            && daozai::sdk_spike::LocalPlugins::startup_material(&daozai::model::config_dir().join("local-plugins"));
-        #[cfg(not(feature="sdk-js"))]
-        let installed=false;
-        daozai::material::configure_startup(&mut options,compat_first,debug || installed);
-        options
-    };
     run_with(compat_first,options,launch)
 }
 
 fn opengl(mut options:eframe::NativeOptions)->eframe::NativeOptions {
     options.renderer=eframe::Renderer::Glow;
-    #[cfg(all(windows, feature = "sdk-material"))]
-    {options.wgpu_options.direct_composition=false;}
     options
 }
 
@@ -239,18 +164,6 @@ mod tests {
         assert!(result.is_ok());assert_eq!(attempts,2);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn compatible_rendering_does_not_auto_retry_vulkan_after_dx12_failure(){
-        let mut backends=Vec::new();
-        let result=launch_compatible(eframe::NativeOptions::default(),&mut |options|{
-            let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=options.wgpu_options.wgpu_setup else{panic!("应创建兼容图形设备")};
-            backends.push(setup.instance_descriptor.backends);
-            Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::NoSuitableAdapterFound("测试".into())))
-        });
-        assert!(result.is_err(),"Direct3D 12 失败应把错误交回 run_with 的 OpenGL 兜底");
-        assert_eq!(backends,[eframe::wgpu::Backends::DX12],"不能再自动尝试 Vulkan");
-    }
 
     #[test]
     fn forced_vulkan_tries_only_vulkan(){
@@ -276,38 +189,7 @@ mod tests {
         assert!(error.contains("Vulkan") && error.contains("测试"),"{error}");
     }
 
-    #[cfg(all(windows, feature = "sdk-material"))]
-    #[test]
-    fn compatible_fallbacks_drop_the_transparent_swapchain() {
-        let mut options=eframe::NativeOptions::default();
-        daozai::material::configure_startup(&mut options,true,true);
-        let mut attempts=Vec::new();
-        run_with(true,options,|options|{
-            attempts.push((options.renderer,options.wgpu_options.direct_composition));
-            if options.renderer==eframe::Renderer::Wgpu {Err(no_adapter())} else {Ok(())}
-        }).unwrap();
-        assert_eq!(attempts,[
-            (eframe::Renderer::Wgpu,true),
-            (eframe::Renderer::Glow,false),
-        ]);
-    }
 
-    #[cfg(all(windows, feature = "sdk-material"))]
-    #[test]
-    fn direct_composition_failure_retries_ordinary_dx12() {
-        let mut options=eframe::NativeOptions::default();
-        daozai::material::configure_startup(&mut options,true,true);
-        let mut attempts=Vec::new();
-        launch_compatible(options,&mut |options|{
-            let eframe::egui_wgpu::WgpuSetup::CreateNew(setup)=options.wgpu_options.wgpu_setup else{panic!("应创建兼容图形设备")};
-            let direct_composition=options.wgpu_options.direct_composition;
-            attempts.push((setup.instance_descriptor.backends,direct_composition));
-            if direct_composition {
-                Err(eframe::Error::Wgpu(eframe::egui_wgpu::WgpuError::DirectComposition("测试".into())))
-            } else {Ok(())}
-        }).unwrap();
-        assert_eq!(attempts,[(eframe::wgpu::Backends::DX12,true),(eframe::wgpu::Backends::DX12,false)]);
-    }
 
     #[test]
     fn compatible_rendering_uses_small_gpu_memory_blocks(){

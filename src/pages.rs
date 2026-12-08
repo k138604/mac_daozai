@@ -4,8 +4,6 @@
 use crate::anim::{self, lerp, smoothstep, Spring};
 use crate::app::{App, Cmd, Env, Phase};
 use crate::mail;
-#[cfg(all(windows, feature = "sdk-material"))]
-use crate::material::ControlRole;
 use crate::paint::{self, capsule, mix, Card, H};
 use crate::smtc::Transport;
 use crate::theme::{self, size, W};
@@ -128,15 +126,6 @@ impl App {
             _=>np.position,
         });
         let frac=if np.duration>0.0 {(position/np.duration).clamp(0.0,1.0) as f32}else{0.0};
-        #[cfg(all(windows, feature = "sdk-material"))]
-        if has && np.duration>0.0 {
-            let x=bx+bw*frac;
-            if glass_gpu {
-                c.material_control(&bar,c.rect(x-14.0,by-10.0,28.0,20.0),10.0,ControlRole::Seek);
-            } else if !glassy {
-                c.material_circle_with_role(&bar,x,by,4.5,ControlRole::Seek);
-            }
-        }
         let (time_y,time_size,right)=if with_lyrics {(100.0,10.0,220.0)}else{(97.0,15.0,375.0)};
         c.text(44.0,time_y,&mmss(position),time_size,W::Regular,tc,H::Left);
         let remaining=if has && np.duration<=0.0{"--:--".into()}else{format!("-{}",mmss((np.duration-position).max(0.0)))};
@@ -179,10 +168,6 @@ impl App {
             let (hover,pressed)=c.hover_t(&response);
             let lens_enabled=enabled || (glassy && has);
             let radius=if glassy {11.5}else{12.5};
-            #[cfg(all(windows, feature = "sdk-material"))]
-            if lens_enabled && (!glassy || glass_gpu) {
-                c.material_circle_with_role(&response,x,y,radius,role);
-            }
             let card=c.scaled(x,y,if glassy {self.glass_control_scale(&response,pressed)}else{1.0-0.1*pressed});
             if lens_enabled && glassy && !glass_gpu {
                 paint::glass_disc(&card,x,y,radius,0.16+hover*0.74);

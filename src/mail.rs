@@ -9,10 +9,8 @@
 
 use std::collections::HashMap;
 // 邮件协议层是纯 Rust 的 IMAP + native-tls 实现，Windows 与 macOS 都可用。
-#[cfg(any(windows, target_os = "macos"))]
 #[path="mail_fetch.rs"]
 pub(crate) mod fetch;
-#[cfg(any(windows, target_os = "macos"))]
 #[path="mail_proxy.rs"]
 mod mail_proxy;
 #[cfg(all(test, any(windows, target_os = "macos")))]
@@ -643,7 +641,6 @@ pub mod secrets {
 
 // ---------------------------------------------------------------- 收信服务
 
-#[cfg(any(windows, target_os = "macos"))]
 pub(crate) mod net {
     //! TLS 连接 + 163/126 的 pre-login `ID` 握手。
     //!
@@ -864,7 +861,6 @@ pub(crate) mod net {
     }
 }
 
-#[cfg(any(windows, target_os = "macos"))]
 mod service {
     use super::*;
     use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -1544,24 +1540,6 @@ mod service {
 }
 
 // 其他平台仍保留空实现，避免误连 reco 或给出假数据。
-#[cfg(not(any(windows, target_os = "macos")))]
-mod service {
-    use super::*;
-
-    pub struct Service;
-
-    impl Service {
-        pub fn start() -> Self {
-            Self
-        }
-        pub fn sync(&self, _accounts: &[Account], _interval_secs: u32) {}
-        pub fn test(&self, _account: Account, _password: String) {}
-        pub fn manage(&self,_request:crate::mail_manage::Request){}
-        pub fn try_recv(&self) -> Option<Event> {
-            None
-        }
-    }
-}
 
 pub use service::Service;
 

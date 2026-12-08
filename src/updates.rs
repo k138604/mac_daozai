@@ -15,8 +15,6 @@ const CHECK_INTERVAL: Duration = Duration::from_secs(24 * 3600);
 const RETRY_INTERVAL: Duration = Duration::from_secs(3600);
 const MANUAL_INTERVAL: Duration = Duration::from_secs(30);
 pub(crate) const AUTO_UPDATE_AVAILABLE: bool = cfg!(all(windows, not(debug_assertions))) && option_env!("DAOZAI_TEST_BUILD").is_none();
-#[cfg(windows)]
-const INSTALL_PREPARE_TIMEOUT: Duration = Duration::from_secs(60);
 
 #[derive(Clone, Debug)]
 struct Release { version: String, notes: String, page: String, package: Option<Package> }
@@ -333,8 +331,6 @@ impl State {
                 }
                 egui::CentralPanel::default().frame(egui::Frame::NONE).show(ctx, |ui| {
                     let window = ui.max_rect().shrink(8.0);
-                    #[cfg(windows)]
-                    clip_update_window(window, ctx.pixels_per_point());
                     ui.painter().rect_filled(window, 22.0, egui::Color32::from_rgb(25,25,28));
                     ui.painter().rect_stroke(window, 22.0, egui::Stroke::new(1.0, egui::Color32::from_rgb(55,55,61)), egui::StrokeKind::Inside);
                     let close_rect = egui::Rect::from_min_size(window.right_top()+egui::vec2(-42.0,12.0),egui::vec2(28.0,28.0));
@@ -450,52 +446,8 @@ fn own_files_kb(dir: &std::path::Path) -> u32 {
 
 /// 启动时为安装版登记真实大小：旧版安装器没有写 `EstimatedSize`，
 /// 软件管家会统计整个安装文件夹；装进共享文件夹时会显示几十 GB。只在登记的安装位置就是本程序所在目录时写入。
-#[cfg(windows)]
-pub fn record_install_size() {
-    use windows::{core::w, Win32::System::Registry::{RegGetValueW, RegSetKeyValueW, HKEY_CURRENT_USER, REG_DWORD, RRF_RT_REG_SZ}};
-    let key = w!("Software\\Microsoft\\Windows\\CurrentVersion\\Uninstall\\Daozai");
-    let Some(dir) = std::env::current_exe().ok().and_then(|exe| exe.parent().map(PathBuf::from)) else { return };
-    let mut buffer = [0u16; 1024];
-    let mut size = (buffer.len() * 2) as u32;
-    if unsafe { RegGetValueW(HKEY_CURRENT_USER, key, w!("InstallLocation"), RRF_RT_REG_SZ, None, Some(buffer.as_mut_ptr().cast()), Some(&mut size)) }.is_err() { return; }
-    let location = String::from_utf16_lossy(&buffer[..buffer.iter().position(|c| *c == 0).unwrap_or(0)]);
-    let same = |a: &std::path::Path, b: &std::path::Path| a.canonicalize().ok().zip(b.canonicalize().ok()).is_some_and(|(a, b)| a == b);
-    if location.trim().is_empty() || !same(std::path::Path::new(location.trim()), &dir) { return; }
-    let kb = own_files_kb(&dir);
-    if kb == 0 { return; }
-    let _ = unsafe { RegSetKeyValueW(HKEY_CURRENT_USER, key, w!("EstimatedSize"), REG_DWORD.0, Some((&kb as *const u32).cast()), 4) };
-}
 
-#[cfg(windows)]
-fn clip_update_window(rect: egui::Rect, scale: f32) {
-    use windows::Win32::{Foundation::{BOOL, HWND, LPARAM}, Graphics::Gdi::*,
-        System::Threading::GetCurrentThreadId, UI::WindowsAndMessaging::*};
-    unsafe extern "system" fn visit(hwnd: HWND, data: LPARAM) -> BOOL {
-        let mut title = [0u16; 64];
-        let len = GetWindowTextW(hwnd, &mut title) as usize;
-        if !matches!(String::from_utf16_lossy(&title[..len]).as_str(), "岛仔更新" | "Daozai Update") { return BOOL(1); }
-        let &(rect, scale) = &*(data.0 as *const (egui::Rect, f32));
-        let region = update_window_region(rect, scale);
-        let old = CreateRectRgn(0, 0, 0, 0);
-        GetWindowRgn(hwnd, old);
-        if EqualRgn(old, region).as_bool() || SetWindowRgn(hwnd, region, true) == 0 {
-            let _ = DeleteObject(region);
-        }
-        let _ = DeleteObject(old);
-        BOOL(0)
-    }
-    let data = (rect, scale);
-    unsafe { let _ = EnumThreadWindows(GetCurrentThreadId(), Some(visit), LPARAM(&data as *const _ as isize)); }
-}
 
-#[cfg(windows)]
-unsafe fn update_window_region(rect: egui::Rect, scale: f32) -> windows::Win32::Graphics::Gdi::HRGN {
-    windows::Win32::Graphics::Gdi::CreateRoundRectRgn(
-        (rect.left()*scale).round() as i32, (rect.top()*scale).round() as i32,
-        (rect.right()*scale).round() as i32 + 1, (rect.bottom()*scale).round() as i32 + 1,
-        (44.0*scale).round() as i32, (44.0*scale).round() as i32,
-    )
-}
 
 fn update_agent_builder(proxy: Option<&str>, timeout: Duration) -> Result<ureq::AgentBuilder, String> {
     // 整体 timeout 会覆盖读取超时，分别限制连接和无数据等待。
@@ -672,41 +624,11 @@ fn release_info(value: &serde_json::Value, current: &str) -> Result<Option<Relea
 
 type DownloadFn = fn(&Release, &mpsc::Sender<Event>, &AtomicBool) -> Result<PathBuf, String>;
 
-#[cfg(windows)]
-fn clean_interrupted_downloads(root: &std::path::Path, now: u128) {
-    use std::os::windows::fs::MetadataExt;
-    use windows::Win32::{Foundation::{CloseHandle, ERROR_INVALID_PARAMETER, WAIT_OBJECT_0}, Storage::FileSystem::FILE_ATTRIBUTE_REPARSE_POINT,
-        System::Threading::{OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE}};
-    let plain_dir = |path: &std::path::Path| std::fs::symlink_metadata(path)
-        .is_ok_and(|meta| meta.is_dir() && meta.file_attributes() & FILE_ATTRIBUTE_REPARSE_POINT.0 == 0);
-    if !root.parent().is_some_and(plain_dir) || !plain_dir(root) { return; }
-    let Ok(entries) = std::fs::read_dir(root) else { return; };
-    for entry in entries.flatten() {
-        let name = entry.file_name();
-        let Some((pid, time)) = name.to_str().and_then(|s| s.split_once('-')) else { continue };
-        let (Ok(pid), Ok(time)) = (pid.parse::<u32>(), time.parse::<u128>()) else { continue };
-        if pid == 0 || now.saturating_sub(time) < CHECK_INTERVAL.as_nanos() || !plain_dir(&entry.path()) { continue; }
-        // 仍在运行、PID 已复用或无权确认时，保留该目录。
-        match unsafe { OpenProcess(PROCESS_SYNCHRONIZE, false, pid) } {
-            Ok(handle) => {
-                let exited = unsafe { WaitForSingleObject(handle, 0) } == WAIT_OBJECT_0;
-                let _ = unsafe { CloseHandle(handle) };
-                if !exited { continue; }
-            }
-            Err(error) if error.code() == windows::core::HRESULT::from_win32(ERROR_INVALID_PARAMETER.0) => {}
-            Err(_) => continue,
-        }
-        // 托盘 ExitProcess 会中断下载线程。只清除旧包，保留可能存在的错误记录和回滚备份。
-        let _ = std::fs::remove_file(entry.path().join("update.zip"));
-        let _ = std::fs::remove_dir(entry.path());
-    }
-}
 
 fn download(release: &Release, tx: &mpsc::Sender<Event>, cancel: &AtomicBool) -> Result<PathBuf, String> {
     let package = release.package.as_ref().ok_or(crate::tr!("请通过浏览器下载此版本", "Download this version in your browser"))?;
     let root = std::env::var_os("LOCALAPPDATA").map(PathBuf::from).ok_or(crate::tr!("无法找到更新缓存目录", "Could not find the update cache folder"))?.join("Daozai/Updates");
     let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default().as_nanos();
-    #[cfg(windows)] clean_interrupted_downloads(&root, now);
     let work = root.join(format!("{}-{now}", std::process::id()));
     std::fs::create_dir_all(&work).map_err(|_| crate::tr!("无法创建更新缓存", "Could not create the update cache"))?;
     let result = (|| {
@@ -801,38 +723,6 @@ fn transfer_checked(input: &mut impl Read, output: &mut impl Write, package: &Pa
     Ok(())
 }
 
-#[cfg(windows)]
-fn launch_installer(work: &std::path::Path, restart: bool) -> Result<(), String> {
-    let target = std::env::current_exe().map_err(|_| crate::tr!("无法找到当前程序", "Could not locate the current app"))?;
-    let shell = std::env::var_os("SystemRoot").map(PathBuf::from).ok_or(crate::tr!("无法找到 Windows 目录", "Could not locate the Windows folder"))?
-        .join("System32/WindowsPowerShell/v1.0/powershell.exe");
-    let mut command = std::process::Command::new(shell);
-    command.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
-        .arg(work.join("apply.ps1")).arg("-WorkPath").arg(work).arg("-TargetExe").arg(target)
-        .arg("-ParentProcessId").arg(std::process::id().to_string());
-    if !restart { command.arg("-NoRestart"); }
-    let mut child = crate::child_process::spawn(&mut command)
-        .map_err(|_| crate::tr!("无法启动更新程序，请通过浏览器下载安装", "Could not start the updater. Download and install the update in your browser."))?;
-    // 脚本完成二次校验和解压后，才允许主程序退出。
-    let ready = work.join("ready");
-    let deadline = Instant::now() + INSTALL_PREPARE_TIMEOUT;
-    let failure = loop {
-        match child.try_wait() {
-            Ok(None) => {}
-            Ok(Some(status)) => break crate::tr!("更新程序在准备安装时退出（退出码 {}），请通过浏览器下载后安装。", "The updater exited during setup (code {}). Download and install the update in your browser."; status.code().unwrap_or(-1)),
-            Err(error) => break crate::tr!("无法读取更新程序状态（{error}），请通过浏览器下载后安装。", "Could not read updater status ({error}). Download and install the update in your browser.";),
-        }
-        if ready.is_file() { return Ok(()); }
-        let remaining = deadline.saturating_duration_since(Instant::now());
-        if remaining.is_zero() {
-            break crate::tr!("安装准备超时，请稍后重试或通过浏览器下载后安装。", "Installation preparation timed out. Try again or download the update in your browser.").into();
-        }
-        std::thread::sleep(remaining.min(Duration::from_millis(50)));
-    };
-    if child.kill().is_ok() { let _ = child.wait(); }
-    Err(std::fs::read_to_string(work.join("error.txt")).unwrap_or(failure))
-}
-#[cfg(not(windows))]
 fn launch_installer(_: &std::path::Path, _: bool) -> Result<(), String> { Err(crate::tr!("仅支持 Windows 应用内更新", "In-app updates are available on Windows").into()) }
 
 fn version(value: &str) -> Option<[u64; 3]> {
@@ -1178,21 +1068,6 @@ mod tests {
     #[ignore = "需要连接 GitHub"]
     fn live_update_check() { assert!(check().is_ok()); }
 
-    #[cfg(windows)]
-    #[test]
-    fn installer_accepts_ready_after_five_seconds() {
-        let work = std::env::temp_dir().join(format!("daozai-update-slow-{}", std::process::id()));
-        std::fs::create_dir_all(&work).unwrap();
-        std::fs::write(work.join("apply.ps1"), r#"
-param($WorkPath, $TargetExe, $ParentProcessId)
-Start-Sleep -Seconds 6
-[IO.File]::WriteAllText((Join-Path $WorkPath 'ready'), 'ok')
-$null = (Get-Process -Id $ParentProcessId).WaitForExit(2000)
-"#).unwrap();
-        let result = launch_installer(&work, true);
-        std::fs::remove_dir_all(work).unwrap();
-        assert_eq!(result, Ok(()));
-    }
 
     #[test]
     fn background_result_and_disconnect_clear_in_flight_state() {
@@ -1316,77 +1191,7 @@ $null = (Get-Process -Id $ParentProcessId).WaitForExit(2000)
         assert!(state.automatic_wait(Instant::now()).unwrap() > RETRY_INTERVAL);
     }
 
-    #[cfg(windows)]
-    #[test]
-    fn automatic_check_stages_a_download_and_tray_exit_applies_it_once() {
-        let ctx = egui::Context::default();
-        let work = std::env::temp_dir().join(format!("daozai-tray-update-{}", std::process::id()));
-        std::fs::create_dir_all(&work).unwrap();
-        let mut state = State::default();
-        state.configure_auto_update(true);
-        let handle = state.exit_action();
-        state.automatic_check_until = Some(Instant::now() + STARTUP_WINDOW);
-        let (tx, rx) = mpsc::channel(); state.rx = Some(rx);
-        let release = Release { version: "v0.6.67".into(), notes: String::new(), page: RELEASES.into(),
-            package: Some(Package { url: String::new(), size: 3, hash: String::new() }) };
-        tx.send(Event::Checked(Ok(Some(release)))).unwrap();
-        state.poll_downloads(&ctx, |_, _, _| {
-            let work = std::env::temp_dir().join(format!("daozai-tray-update-{}", std::process::id()));
-            std::fs::write(work.join("apply.ps1"), r#"
-param($WorkPath, $TargetExe, $ParentProcessId, [switch]$NoRestart)
-[IO.File]::AppendAllText((Join-Path $WorkPath 'calls'), [string]$NoRestart.IsPresent)
-[IO.File]::WriteAllText((Join-Path $WorkPath 'ready'), 'ok')
-$until = [DateTime]::UtcNow.AddSeconds(10)
-while (-not [IO.File]::Exists((Join-Path $WorkPath 'finish')) -and [DateTime]::UtcNow -lt $until) {
-    Start-Sleep -Milliseconds 20
-}
-[IO.File]::WriteAllText((Join-Path $WorkPath 'finished'), 'ok')
-"#).unwrap();
-            Ok(work)
-        });
-        let deadline = Instant::now() + Duration::from_secs(15);
-        while !state.staged_ready() {
-            assert!(Instant::now() < deadline, "应完成后台下载");
-            state.poll(&ctx);
-            std::thread::sleep(Duration::from_millis(10));
-        }
-        assert!(!state.dialog_open && !state.focus_requested && !work.join("calls").exists());
-        assert!(state.automatic_wait(Instant::now()).is_none());
-        handle.apply();
-        assert!(!state.staged_ready());
-        handle.apply();
-        assert_eq!(std::fs::read_to_string(work.join("calls")).unwrap(), "True");
-        assert!(work.join("ready").exists());
-        std::fs::write(work.join("finish"), b"ok").unwrap();
-        while !work.join("finished").exists() {
-            assert!(Instant::now() < deadline, "安装脚本应完成");
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        std::fs::remove_dir_all(work).unwrap();
-    }
 
-    #[cfg(windows)]
-    #[test]
-    fn interrupted_download_cleanup_preserves_live_recent_and_unrelated_files() {
-        let root = std::env::temp_dir().join(format!("daozai-old-updates-{}", std::process::id()));
-        let mut command = std::process::Command::new("cmd.exe");
-        let mut child = crate::child_process::spawn(command.args(["/d", "/c", "exit", "0"])).unwrap();
-        let dead = child.id(); child.wait().unwrap();
-        let now = CHECK_INTERVAL.as_nanos() * 2;
-        let old = root.join(format!("{dead}-1"));
-        let live = root.join(format!("{}-1", std::process::id()));
-        let recent = root.join(format!("{dead}-{now}"));
-        let other = root.join("其他文件");
-        for dir in [&old, &live, &recent, &other] {
-            std::fs::create_dir_all(dir).unwrap();
-            std::fs::write(dir.join("update.zip"), b"partial").unwrap();
-        }
-        std::fs::write(old.join("previous.exe"), b"backup").unwrap();
-        clean_interrupted_downloads(&root, now);
-        assert!(!old.join("update.zip").exists() && old.join("previous.exe").exists());
-        for dir in [live, recent, other] { assert!(dir.join("update.zip").exists()); }
-        std::fs::remove_dir_all(root).unwrap();
-    }
 
     #[test]
     fn only_a_new_release_opens_the_update_dialog() {

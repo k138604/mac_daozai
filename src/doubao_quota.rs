@@ -3,9 +3,6 @@ use super::{Account, Config, Provider, Snapshot, Window};
 use serde_json::{json, Value};
 use std::{fs, io::Read, path::PathBuf, sync::{mpsc, Arc, atomic::{AtomicBool, Ordering}}};
 
-#[cfg(windows)]
-#[path = "doubao_login.rs"]
-mod login;
 
 pub enum LoginSource { Browser, Local, Cookie(String) }
 
@@ -235,11 +232,6 @@ impl Connect {
             let result = (|| {
                 let header = match source {
                     LoginSource::Cookie(header) => cookie(&header)?,
-                    #[cfg(windows)]
-                    LoginSource::Browser => login::browser(&worker_cancel)?,
-                    #[cfg(windows)]
-                    LoginSource::Local => login::local()?,
-                    #[cfg(not(windows))]
                     _ => return Err("豆包官网登录暂仅支持 Windows，也可使用 Cookie 连接".into()),
                 };
                 if let Some(expected) = &expected {

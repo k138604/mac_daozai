@@ -78,10 +78,6 @@ impl Device {
 #[derive(Clone,Debug)]
 pub(super) struct Endpoint {
     pub id:String,pub address:Option<String>,pub container:Option<String>,pub name:String,pub kind:DeviceKind,pub ble:bool,
-    #[cfg(windows)]
-    pub airpods_model:Option<u16>,
-    #[cfg(windows)]
-    pub paired_address_type:Option<windows::Devices::Bluetooth::BluetoothAddressType>,
 }
 impl Endpoint {
     fn aliases(&self)->BTreeSet<String> {
@@ -150,8 +146,6 @@ impl State {
         self.entries.retain(|e|e.connected||now.saturating_duration_since(e.last_seen)<Duration::from_secs(600));
         self.endpoints=endpoints;
     }
-    #[cfg(windows)]
-    pub fn endpoints(&self)->&[Endpoint] { &self.endpoints }
 
     pub fn targets(&self)->Vec<Target> {
         self.endpoints.iter().filter_map(|endpoint|{

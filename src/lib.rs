@@ -12,14 +12,6 @@ pub mod display_layout;
 pub mod diagnostics_tool;
 pub mod rtl_text;
 mod mail_privacy;
-#[cfg(windows)]
-mod plugin_notice;
-#[cfg(windows)]
-mod plugin_notice_settings;
-#[cfg(windows)]
-mod plugin_notice_ui;
-#[cfg(all(windows, feature = "sdk-js"))]
-mod codex_live_ui;
 pub mod poll_clock;
 pub mod platform_credentials;
 pub mod resources;
@@ -54,8 +46,6 @@ mod task_picker;
 pub mod model;
 pub mod locale;
 pub mod renderer;
-#[cfg(all(windows, feature = "sdk-material"))]
-pub mod material;
 pub mod otp;
 pub mod quota;
 #[cfg(feature = "sdk-js")]
@@ -86,40 +76,18 @@ mod resident_settings;
 mod resident_date;
 mod avoidance;
 mod focus_bar;
-#[cfg(windows)]
-pub mod backdrop;
-#[cfg(windows)]
-pub mod composition;
-#[cfg(windows)]
-pub mod layered;
-#[cfg(windows)]
-pub mod system;
 pub mod paint;
 pub mod shape;
 mod fluid;
 pub mod smtc;
-#[cfg(target_os = "macos")]
 pub mod macos_media;
-#[cfg(target_os = "macos")]
 pub mod macos_dialog;
 pub mod music_volume;
 pub mod theme;
 pub mod settings_theme;
 mod updates;
 mod supporters;
-#[cfg(windows)]
-pub use updates::record_install_size;
 
-#[cfg(windows)]
-pub mod native;
-#[cfg(windows)]
-mod window_bounds;
-#[cfg(windows)]
-mod crop_front_buffer;
-#[cfg(windows)]
-pub mod wechat;
-#[cfg(windows)]
-pub mod tray;
 
 #[cfg(test)]
 mod ui_tests;

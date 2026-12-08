@@ -2,97 +2,10 @@
 use eframe::egui::{self,Pos2,Rect,Vec2};
 use std::{io::Read,path::PathBuf};
 
-#[cfg(windows)]
-use crate::wechat::HiddenIconsError;
 
-#[cfg(windows)]
-#[derive(Clone, Copy, Default)]
-pub(crate) enum HiddenIconsAction {
-    #[default]
-    Ready,
-    Opening,
-    Failed(HiddenIconsError),
-}
 
-#[cfg(windows)]
-#[derive(Clone, Copy, Hash)]
-pub(crate) enum HiddenIconsEntry {
-    Island,
-    Settings,
-}
 
-#[cfg(windows)]
-impl HiddenIconsEntry {
-    fn id(self) -> egui::Id {
-        egui::Id::new(("windows-hidden-icons-action", self))
-    }
 
-    pub(crate) fn current(self, ctx: &egui::Context) -> HiddenIconsAction {
-        ctx.data_mut(|data| data.get_temp::<HiddenIconsAction>(self.id()).unwrap_or_default())
-    }
-
-    pub(crate) fn take_failure(self, ctx: &egui::Context) -> Option<HiddenIconsError> {
-        ctx.data_mut(|data| {
-            let id = self.id();
-            if let Some(HiddenIconsAction::Failed(error)) = data.get_temp::<HiddenIconsAction>(id) {
-                data.remove::<HiddenIconsAction>(id);
-                Some(error)
-            } else {
-                None
-            }
-        })
-    }
-
-    pub(crate) fn start(self, ctx: &egui::Context) {
-        use HiddenIconsAction as Action;
-        let id = self.id();
-        let start = ctx.data_mut(|data| {
-            if matches!(data.get_temp::<Action>(id), Some(Action::Opening)) { return false; }
-            data.insert_temp(id, Action::Opening);
-            true
-        });
-        if !start { return; }
-
-        #[cfg(not(test))]
-        let open = crate::wechat::open_hidden_icons;
-        #[cfg(test)]
-        let open = ctx.data_mut(|data| data.get_temp::<fn() -> Result<(), HiddenIconsError>>(
-            egui::Id::new("windows-hidden-icons-test-action"),
-        )).unwrap_or(crate::wechat::open_hidden_icons);
-
-        let viewport = ctx.viewport_id();
-        let worker_ctx = ctx.clone();
-        if std::thread::Builder::new().name("windows-hidden-icons".into()).spawn(move || {
-            let action = open().map_or_else(Action::Failed, |()| Action::Ready);
-            worker_ctx.data_mut(|data| data.insert_temp(id, action));
-            worker_ctx.request_repaint_of(viewport);
-        }).is_err() {
-            ctx.data_mut(|data| data.insert_temp(id, Action::Failed(HiddenIconsError::PanelUnavailable)));
-        }
-        ctx.request_repaint();
-    }
-}
-
-#[cfg(windows)]
-pub(crate) fn hidden_icons_action(ui: &mut egui::Ui) {
-    use HiddenIconsAction as Action;
-    let entry = HiddenIconsEntry::Settings;
-    let action = entry.current(ui.ctx());
-    let button = ui.add_enabled(!matches!(action, Action::Opening),
-        egui::Button::new(crate::tr!("显示隐藏的图标", "Show hidden icons")))
-        .on_hover_text(crate::tr!("面板会在 Windows 托盘所在的屏幕打开。", "The panel opens on the screen with the Windows tray."));
-    if button.clicked() { entry.start(ui.ctx()); }
-
-    let message = match action {
-        Action::Ready => return,
-        Action::Opening => crate::tr!("正在打开 Windows 托盘…", "Opening the Windows tray…"),
-        Action::Failed(HiddenIconsError::Busy) => crate::tr!("托盘正在处理另一个操作，请稍后重试。", "The tray is busy. Try again shortly."),
-        Action::Failed(HiddenIconsError::TaskbarUnavailable) => crate::tr!("任务栏暂时无法展开，请稍后重试。", "The taskbar is unavailable. Try again shortly."),
-        Action::Failed(HiddenIconsError::ButtonUnavailable) => crate::tr!("找不到隐藏图标按钮。可能没有隐藏图标，或 Windows 已关闭此菜单。", "The hidden icons button could not be found. There may be no hidden icons, or Windows may have disabled the menu."),
-        Action::Failed(HiddenIconsError::PanelUnavailable) => crate::tr!("未能打开面板。可按 Win+B，焦点移到隐藏图标箭头后按 Enter。", "Could not open the panel. Press Win+B, then press Enter when the hidden icons arrow has focus."),
-    };
-    crate::extras::settings_hint(ui, message);
-}
 
 const MIN_SIZE:Vec2=egui::vec2(600.0,450.0);
 #[derive(Clone,Copy,Debug,PartialEq,serde::Serialize,serde::Deserialize)]
@@ -172,24 +85,6 @@ impl State {
 }
 impl Drop for State {fn drop(&mut self){self.persist();}}
 
-#[cfg(windows)]
-fn work_areas()->Vec<Area>{
-    use windows::Win32::{Foundation::{BOOL,LPARAM,RECT},Graphics::Gdi::{EnumDisplayMonitors,GetMonitorInfoW,HDC,HMONITOR,MONITORINFO}};
-    #[link(name="shcore")]
-    extern "system"{fn GetDpiForMonitor(monitor:*mut std::ffi::c_void,kind:i32,x:*mut u32,y:*mut u32)->i32;}
-    unsafe extern "system" fn visit(monitor:HMONITOR,_:HDC,_:*mut RECT,data:LPARAM)->BOOL{
-        let mut info=MONITORINFO{cbSize:std::mem::size_of::<MONITORINFO>()as u32,..Default::default()};
-        if GetMonitorInfoW(monitor,&mut info).as_bool(){
-            let(mut x,mut y)=(96,96);if GetDpiForMonitor(monitor.0,0,&mut x,&mut y)<0{x=96;}
-            let r=info.rcWork;let areas=&mut *(data.0 as *mut Vec<(bool,Area)>);
-            areas.push((info.dwFlags&1!=0,Area{rect:Rect::from_min_max(egui::pos2(r.left as f32,r.top as f32),egui::pos2(r.right as f32,r.bottom as f32)),scale:x as f32/96.0}));
-        }
-        true.into()
-    }
-    let mut areas:Vec<(bool,Area)>=Vec::new();unsafe{let _=EnumDisplayMonitors(None,None,Some(visit),LPARAM((&mut areas as *mut Vec<(bool,Area)>)as isize));}
-    areas.sort_by_key(|(primary,_)|!*primary);areas.into_iter().map(|(_,area)|area).collect()
-}
-#[cfg(not(windows))]
 fn work_areas()->Vec<Area>{Vec::new()}
 
 #[cfg(test)]

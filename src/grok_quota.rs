@@ -52,11 +52,6 @@ fn decrypt(key:&[u8],encoded:&str,slot:&str)->Result<String,String>{
     super::native_auth::decrypt(key,encoded).map_err(|_|LOGIN_ERROR.into())
 }
 
-#[cfg(windows)]
-fn native_key(path:&Path)->Result<Vec<u8>,String>{
-    super::native_auth::key(path).map_err(|_|LOGIN_ERROR.into())
-}
-#[cfg(not(windows))]
 fn native_key(_path:&Path)->Result<Vec<u8>,String>{Err("当前系统请使用浏览器连接 Grok Bot".into())}
 
 struct Session {token:String,refresh:Option<String>}
@@ -240,25 +235,6 @@ mod tests {
         assert!(decrypt(&key,&format!("scoped:v1:other:{encoded}"),"account").is_err());assert!(decrypt(&[18u8;32],&encoded,"account").is_err());
         *blob.last_mut().unwrap()^=1;let error=decrypt(&key,&STANDARD.encode(blob),"account").unwrap_err();assert_eq!(error,LOGIN_ERROR);assert!(!error.contains("synthetic-token"));
     }
-    #[cfg(windows)]
-    #[test]
-    fn windows_native_accounts_use_their_own_slots_and_leave_the_client_files_unchanged(){
-        use windows::{core::PCWSTR,Win32::{Foundation::{HLOCAL,LocalFree},Security::Cryptography::{CryptProtectData,CRYPT_INTEGER_BLOB,CRYPTPROTECT_UI_FORBIDDEN}}};
-        let key=[23u8;32];let input=CRYPT_INTEGER_BLOB{cbData:32,pbData:key.as_ptr().cast_mut()};let mut output=CRYPT_INTEGER_BLOB::default();
-        unsafe{CryptProtectData(&input,PCWSTR::null(),None,None,None,CRYPTPROTECT_UI_FORBIDDEN,&mut output).unwrap();}
-        let mut protected=b"DPAPI".to_vec();protected.extend_from_slice(unsafe{std::slice::from_raw_parts(output.pbData,output.cbData as usize)});
-        unsafe{let _=LocalFree(HLOCAL(output.pbData.cast()));}
-        let dir=std::env::temp_dir().join(format!("daozai-grok-dpapi-{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap()));fs::create_dir(&dir).unwrap();
-        fs::write(dir.join("Local State"),json!({"os_crypt":{"encrypted_key":STANDARD.encode(protected)}}).to_string()).unwrap();
-        assert_eq!(native_key(&dir.join("sand-secrets.json")).unwrap(),key);
-        let token=|subject:&str|format!("e30.{}.test",URL_SAFE_NO_PAD.encode(json!({"sub":subject}).to_string()));
-        let personal=token("synthetic-personal");let work=token("synthetic-work");let personal_slot=slot_of(&personal).unwrap();let work_slot=slot_of(&work).unwrap();
-        let seal=|text:&str|{let aead=aead::LessSafeKey::new(aead::UnboundKey::new(&aead::AES_256_GCM,&key).unwrap());let nonce=[3u8;12];let mut sealed=text.as_bytes().to_vec();aead.seal_in_place_append_tag(aead::Nonce::assume_unique_for_key(nonce),aead::Aad::empty(),&mut sealed).unwrap();let mut blob=b"v10".to_vec();blob.extend_from_slice(&nonce);blob.extend_from_slice(&sealed);STANDARD.encode(blob)};
-        let path=dir.join("sand-secrets.json");let raw=json!({"cursor-accounts":json!({"active":work_slot,"accounts":{&personal_slot:{"cursor-access-token":seal(&personal)},&work_slot:{"cursor-access-token":seal(&work)}}}).to_string()}).to_string();fs::write(&path,&raw).unwrap();
-        let account=Account{id:"synthetic".into(),provider:super::super::Provider::GrokBot,alias:"个人".into(),source:path.clone(),slot:Some(personal_slot),enabled:true,pinned:true};
-        assert_eq!(native_session(&account).unwrap().token,personal);assert_eq!(fs::read_to_string(&path).unwrap(),raw);
-        fs::remove_file(path).unwrap();fs::remove_file(dir.join("Local State")).unwrap();fs::remove_dir(dir).unwrap();
-    }
     #[test]
     fn browser_login_uses_the_rfc7636_challenge(){
         assert_eq!(challenge("dBjftJeZ4CVP-mB92K27uhbUJU1p1r_wW1gFWFOEjXk"),"E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM");
@@ -280,16 +256,6 @@ mod tests {
         let renewed=renewed_session(&old,&json!({"access_token":token("synthetic",2)})).unwrap();assert_eq!(renewed.refresh.as_deref(),Some("old-refresh"));
         let renewed=renewed_session(&old,&json!({"access_token":token("synthetic",2),"refresh_token":"rotated"})).unwrap();assert_eq!(renewed.refresh.as_deref(),Some("rotated"));
         assert!(renewed_session(&old,&json!({"access_token":token("other",2),"refresh_token":"wrong-account"})).is_err());assert!(renewed_session(&old,&json!({})).is_err());
-    }
-    #[cfg(windows)]
-    #[test]
-    fn independent_login_round_trips_through_windows_credentials_and_can_be_removed(){
-        struct Cleanup(keyring::Entry);
-        impl Drop for Cleanup{fn drop(&mut self){let _=self.0.delete_credential();}}
-        let subject=format!("synthetic-daozai-{}-{}",std::process::id(),chrono::Utc::now().timestamp_nanos_opt().unwrap());
-        let token=format!("e30.{}.test",URL_SAFE_NO_PAD.encode(json!({"sub":subject}).to_string()));let slot=slot_of(&token).unwrap();let _cleanup=Cleanup(credential(&slot).unwrap());
-        let auth=Session{token,refresh:Some("synthetic-refresh".into())};save_session(&slot,&auth).unwrap();let restored=stored_session(&slot).unwrap();assert_eq!(restored.token,auth.token);assert_eq!(restored.refresh,auth.refresh);
-        let account=Account{id:"synthetic".into(),provider:super::super::Provider::GrokBot,alias:"测试".into(),source:PathBuf::new(),slot:Some(slot.clone()),enabled:true,pinned:true};forget(&account);assert!(stored_session(&slot).is_err());
     }
     #[test]
     fn request_is_a_read_only_rpc_and_errors_never_echo_the_body(){

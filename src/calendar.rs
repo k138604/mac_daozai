@@ -473,21 +473,6 @@ impl TransportIssue {
     }
 }
 
-#[cfg(windows)]
-fn windows_transport_issue(code: u32) -> Option<TransportIssue> {
-    Some(match code {
-        0x800b0109 | 0x800b010a | 0x80090325 => TransportIssue::Untrusted,
-        0x800b0101 | 0x80090328 => TransportIssue::Validity,
-        0x800b010f | 0x80090322 => TransportIssue::Name,
-        0x800b010c | 0x80092010 => TransportIssue::Revoked,
-        0x800b0100..=0x800b0114 => TransportIssue::Certificate,
-        10060 => TransportIssue::Timeout,
-        10061 => TransportIssue::Refused,
-        11001 | 11004 => TransportIssue::Dns,
-        _ => return None,
-    })
-}
-
 fn transport_issue(mut error: &(dyn std::error::Error + 'static)) -> TransportIssue {
     let mut issue = TransportIssue::Network;
     loop {
@@ -500,8 +485,6 @@ fn transport_issue(mut error: &(dyn std::error::Error + 'static)) -> TransportIs
             }
         }
         if let Some(io) = error.downcast_ref::<std::io::Error>() {
-            #[cfg(windows)]
-            if let Some(issue) = io.raw_os_error().and_then(|code| windows_transport_issue(code as u32)) { return issue; }
             match io.kind() {
                 std::io::ErrorKind::TimedOut | std::io::ErrorKind::WouldBlock => return TransportIssue::Timeout,
                 std::io::ErrorKind::ConnectionRefused => return TransportIssue::Refused,
@@ -509,14 +492,6 @@ fn transport_issue(mut error: &(dyn std::error::Error + 'static)) -> TransportIs
             }
             // io::Error 的 source() 可能跳过内层错误本身，优先保留其具体类型。
             if let Some(inner) = io.get_ref() { error = inner; continue; }
-        }
-        #[cfg(windows)]
-        if let Some(native) = error.downcast_ref::<native_tls::Error>() {
-            // native-tls 不公开底层系统错误码；只读 Rust 的数字后缀，不匹配本地化文案。
-            let detail = native.to_string();
-            let code = detail.rsplit_once("(os error ").and_then(|(_, code)| code.strip_suffix(')'))
-                .and_then(|code| code.parse::<i32>().ok());
-            return code.and_then(|code| windows_transport_issue(code as u32)).unwrap_or(TransportIssue::Tls);
         }
         if let Some(tls) = error.downcast_ref::<ureq::rustls::Error>() {
             use ureq::rustls::CertificateError as Cert;
@@ -546,10 +521,6 @@ fn agent() -> Result<ureq::Agent, Failure> {
         .timeout(Duration::from_secs(30))
         .redirects(0)
         .user_agent(concat!("Daozai/",env!("CARGO_PKG_VERSION")));
-    // 仅日历使用系统证书验证，继承用户已信任的自签证书和私有 CA。
-    #[cfg(windows)]
-    let builder = builder.tls_connector(std::sync::Arc::new(native_tls::TlsConnector::new()
-        .map_err(|_| Failure::text(crate::tr!("无法初始化日历安全连接，请重启岛仔后重试", "Could not initialize a secure calendar connection. Restart Daozai and try again.")))?));
     Ok(builder.build())
 }
 

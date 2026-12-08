@@ -171,12 +171,4 @@ mod tests{
         let data=json!({"limits":[{"kind":"weekly_all","percent":84,"is_active":false,"resets_at":chrono::DateTime::from_timestamp(now+86400,0).unwrap().to_rfc3339()}],"private-field":"not-retained"});
         fixture(&path,"local-org",now,&serde_json::to_vec(&data).unwrap());let snapshot=read(&path,"local-org",now,now).unwrap();assert_eq!(snapshot.windows.len(),1);assert_eq!(snapshot.windows[0].label,"本周");assert_eq!(snapshot.windows[0].remaining,16.0);assert_eq!(snapshot.windows[0].reset,Some(now+86400));let _=std::fs::remove_dir_all(path);
     }
-    #[cfg(windows)]
-    #[test]
-    fn desktop_cache_reads_files_held_open_with_delete_access(){
-        use std::os::windows::fs::OpenOptionsExt;
-        let path=dir();let now=chrono::Utc::now().timestamp();fixture(&path,"local-org",now,&body(now));
-        let held=OpenOptions::new().read(true).access_mode(0x80010000).share_mode(7).open(path.join("index")).unwrap();
-        assert!(read(&path,"local-org",now,now).is_some());drop(held);let _=std::fs::remove_dir_all(path);
-    }
 }

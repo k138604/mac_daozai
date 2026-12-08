@@ -1,7 +1,5 @@
 //! 同心额度环、账号选择及账号设置。
 use crate::{app::{App,Cmd},extras::{settings_control_row},paint::{Card,H},quota::{self,Accent,Account,Amount,Config,Provider,RelayIcon,Snapshot},theme::{self,W}};
-#[cfg(all(windows, feature = "sdk-material"))]
-use crate::material::ControlRole;
 use eframe::egui::{self,Color32};
 use std::collections::{HashMap,HashSet};
 use chrono::Datelike;

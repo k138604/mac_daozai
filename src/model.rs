@@ -87,8 +87,6 @@ impl MousePassthroughKey {
         ("F9", Self(0x78)), ("F10", Self(0x79)), ("F11", Self(0x7a)), ("F12", Self(0x7b)),
     ];
 
-    #[cfg(windows)]
-    pub(crate) fn virtual_key(self) -> u16 { self.0 }
 
     pub(crate) fn name(self) -> &'static str {
         Self::CHOICES.iter().find(|(_, key)| *key == self).map_or("Alt", |(name, _)| *name)
@@ -100,21 +98,12 @@ impl MousePassthroughKey {
     }
 }
 
-#[cfg(windows)]
-fn env_dir(key: &str) -> PathBuf {
-    PathBuf::from(std::env::var(key).unwrap_or_else(|_| ".".into()))
-}
 
 pub fn config_dir() -> PathBuf {
     if let Ok(root) = std::env::var("DAOZAI_DATA_DIR") {
         return PathBuf::from(root);
     }
-    #[cfg(windows)]
-    {
-        env_dir("APPDATA").join("Daozai")
-    }
     // macOS 上 APPDATA 不存在，旧回退会在当前工作目录建 Daozai/ 文件夹。
-    #[cfg(not(windows))]
     {
         let home = std::env::var_os("HOME")
             .map(PathBuf::from)
@@ -184,16 +173,6 @@ pub(crate) fn atomic_write(path:&Path,body:&[u8])->std::io::Result<()> {
 
 pub(crate) fn replace_file(tmp:&Path,path:&Path)->std::io::Result<()> {
     let result=fs::rename(tmp,path);
-    #[cfg(windows)]
-    if result.as_ref().is_err_and(|e|e.kind()==std::io::ErrorKind::CrossesDevices) {
-        use std::os::windows::ffi::OsStrExt;
-        use windows::core::PCWSTR;
-        use windows::Win32::Storage::FileSystem::{MoveFileExW,MOVEFILE_COPY_ALLOWED,MOVEFILE_REPLACE_EXISTING,MOVEFILE_WRITE_THROUGH};
-        // Windows 目录映射可能将同目录替换报告为跨卷，交给系统复制并替换。
-        let source:Vec<u16>=tmp.as_os_str().encode_wide().chain(Some(0)).collect();
-        let target:Vec<u16>=path.as_os_str().encode_wide().chain(Some(0)).collect();
-        return unsafe{MoveFileExW(PCWSTR(source.as_ptr()),PCWSTR(target.as_ptr()),MOVEFILE_REPLACE_EXISTING|MOVEFILE_COPY_ALLOWED|MOVEFILE_WRITE_THROUGH)}.map_err(std::io::Error::other);
-    }
     result
 }
 
