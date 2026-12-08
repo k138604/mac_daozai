@@ -202,6 +202,16 @@ M2 目标是让依赖凭据的内容页（邮箱、日历、AI 额度、天气�
 
 `cargo test --lib` 并行模式下 `music_volume::tests::stuck_audio_driver_does_not_block_song_sampling` 偶发超时：该用例向全局工作线程提交 10 秒占位任务并只等 2 秒，测试并发时会与其他用例争抢线程。单跑与串行全量均稳定，属于既有的测试时序脆弱性，非本次改动引入。
 
+### M3 受限能力与 Windows 代码清理（2026-12-09）
+
+| 项目 | 改动 | 验证结果 |
+| --- | --- | --- |
+| 音乐 | 新增 `src/macos_media.rs`，AppleScript 读 Music.app / Spotify 的曲名、歌手、专辑、时长、位置、状态；播放/暂停/上下曲/跳转；音量条改控系统输出音量 | 4 项解析单测通过；`smtc.rs` 的 `query`/`control`/`seek` 非 Windows 分支接入 |
+| 系统信息 | 新增 `src/performance/macos.rs`，`sysinfo` 采 CPU（含逐核）、内存、网络、磁盘、进程排行；温度/功耗/显存/GPU 明细保持 None | 3 项采样单测通过；UI 对 `None` 显示 `—`，与不支持清单一致 |
+| 文件对话框 | 新增 `src/macos_dialog.rs`，AppleScript StandardAdditions `choose file/folder`；`main.rs` 用平台别名共用三处入口（日历导入、置物架加文件、额度 JSON） | 3 项单测通过；取消对话框按「未选文件」处理 |
+| Windows 代码清理 | 条件编译从 685 处降到 362 处：删除 45 个文件中约 3540 行 Windows 专用代码；删除 28 个孤儿模块文件、`material/`、`performance/windows/`、Windows-only 的 `daozai-codex-adapter` 二进制；Cargo.toml 移除整个 `cfg(windows)` 依赖段与 `sdk-material` feature，Cargo.lock 减少 316 行 | macOS all-targets 编译通过；串行全量测试从 1297 降为 1285（删除 12 个 Windows 专用测试），0 失败 |
+| 遗留死分支 | `main.rs`(184)、`app.rs`(73) 等文件仍有约 362 处 `cfg(windows)`：macOS 构建永不编译这些分支，不影响运行与产物体积，保留以避免误删交错的 macOS 逻辑 | 已与用户确认保留 |
+
 ### 刘海定位
 
 - 用 `NSScreen.safeAreaInsets.top` 判断刘海区域；Apple 文档说明该值反映摄像头遮挡区域，macOS 12+ 可用。

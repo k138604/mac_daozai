@@ -1,7 +1,7 @@
 # 岛仔 macOS 版 · 首版不支持功能清单
 
 > 配套：[项目总览](README.md) · [技术方案](TECHNICAL_PLAN.md) · [功能矩阵](FEATURE_MATRIX.md)
-> 基线：`main` @ `8f8652d`（v0.6.75）；本文整理于 2026-12-08
+> 基线：`main` @ `8f8652d`（v0.6.75）；macOS 实现在 `feat/macos-shell-m1` 分支；本文整理于 2026-12-09
 
 ## 使用说明
 

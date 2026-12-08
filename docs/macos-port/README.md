@@ -1,6 +1,6 @@
 # 岛仔 macOS 版 · 项目总览
 
-> 状态：M0 + M1 外壳能力已接入主工程并在 M4 实机验证；M2 凭据存储与邮件/日历服务已接入，内容页可用
+> 状态：M0–M3 已完成（外壳、凭据、邮件服务、音乐/系统信息/文件对话框适配）；Windows 专用模块与依赖已清理，M4 签名公证待证书
 > 基线：`main` @ `8f8652d`（v0.6.75）
 > 整理日期：2026-12-08
 > 目标机器：Apple Silicon M4，`aarch64-apple-darwin`
@@ -81,8 +81,8 @@
 | M0 骨架 ✅ 已完成 | `tools/macos-shell-proto`：透明无边框置顶窗口、时钟、层级 / 穿透 / 对齐切换、自动探针 | 目标机编译通过；探针断言全通过；窗口实机位于顶部中央。刘海实体机型仍需复核 |
 | M1 外壳 ✅ 已完成 | `src/macos_shell.rs` 接入顶部/底部停靠、悬停展开、菜单栏图标、单实例、LaunchAgent；原型 `tools/macos-shell-proto` 保留作回归探针 | 目标机实机验证：层级 24、顶部/底部定位、悬停展开、中文渲染、单实例唤起请求均通过；左右停靠与带刘海机型仍待复核 |
 | M2 内容页 ✅ 已完成 | `src/platform_credentials.rs` 接入钥匙串，六处凭据统一；邮件 IMAP 收信与邮件整理在 macOS 启用，系统代理读取按平台适配；提示文案平台自适应 | `cargo check --target aarch64-apple-darwin --all-targets` 无错误；邮件 136 项、日历 126 项定向测试通过；左右侧停靠与带刘海机型待复核 |
-| M3 受限能力 | 音乐（AppleScript 方式）、系统信息（公开 API 子集）、文件对话框与拖放 | 降级项与不支持项在 UI 中表现正确，不出现假入口 |
-| M4 交付 | 签名、公证、DMG、崩溃与诊断、发布说明 | 在 M4 干净机器上从 DMG 安装后可直接使用 |
+| M3 受限能力 ✅ 已完成 | `macos_media.rs`（AppleScript 读 Music/Spotify）、`performance/macos.rs`（sysinfo 公开 API）、`macos_dialog.rs`（原生文件选择器） | 音乐 4 项、性能 3 项、对话框 3 项适配测试通过；温度/功耗/GPU 明细显示 `—`，无假入口。Windows 模块与依赖已清理，孤儿文件已删除 |
+| M4 交付 | 签名、公证、DMG、崩溃与诊断、发布说明 | 在 M4 干净机器上从 DMG 安装后可直接使用；需 Developer ID 证书 |
 
 每个阶段结束后只把可验收的提交合入 `test/acceptance`，与 Windows 版共用同一套分支流程；macOS 专属改动不得直接进入 `main`。
 

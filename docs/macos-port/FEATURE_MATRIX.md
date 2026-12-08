@@ -1,7 +1,7 @@
 # 岛仔 macOS 版 · 功能矩阵与取舍
 
 > 配套：[项目总览](README.md) · [技术方案](TECHNICAL_PLAN.md) · [不支持清单](UNSUPPORTED.md)
-> 基线：`main` @ `8f8652d`（v0.6.75）
+> 基线：`main` @ `8f8652d`（v0.6.75）；macOS 实现在 `feat/macos-shell-m1` 分支
 
 ## 标记含义
 
