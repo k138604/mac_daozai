@@ -22,6 +22,22 @@
 
 岛仔是一款桌面信息挂件：平时收起在屏幕边缘，鼠标靠近就展开，切歌、看日程、复制验证码、记一条待办都能顺手完成。本项目把它适配到 **macOS Apple Silicon（M 系列）**，用 Rust 和 egui 构建，不依赖 Electron。
 
+## 效果预览
+
+<div align="center">
+
+**收起**：贴靠屏幕顶部，常驻显示时间、天气、网络与系统状态
+
+<img src="docs/images/mac-collapsed.png" width="640" alt="岛仔收起状态" />
+
+<br><br>
+
+**展开**：鼠标移到顶部即展开，左右滑动切换功能页（图为系统性能页）
+
+<img src="docs/images/mac-expanded.png" width="420" alt="岛仔展开状态" />
+
+</div>
+
 ## 安装
 
 从 [最新 Release](https://github.com/k138604/mac_daozai/releases/latest) 下载 `mac_daozai-v版本号-macos-arm64.dmg`，双击挂载后把 `mac_daozai.app` 拖入 Applications 即可。
