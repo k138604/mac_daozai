@@ -107,13 +107,30 @@ public func mr_query() -> Int32 {
     }
     let rate = number(info(dict, "PlaybackRate")) ?? 0
     let client = fetchClient()
+    let elapsed = number(info(dict, "ElapsedTime")) ?? 0
+    let duration = number(info(dict, "Duration")) ?? 0
+    // ElapsedTime 是「位置快照」：部分应用（Electron/浏览器/网页播放器）只在切歌、
+    // 暂停、恢复时上报它，播放期间一直停在旧值（常常接近 0）。此时中途打开岛仔，
+    // 若直接把快照当进度，界面会从 0 起算，而切下一首时快照恰好归零才显得正常。
+    // Timestamp 是这份快照对应的采样时刻，配合 rate 才能还原实时进度：
+    //     position = ElapsedTime + (now - Timestamp) * rate
+    // 暂停时 rate=0，应用会上报准确位置，补偿量自然为 0，直接返回 ElapsedTime。
+    // 时间差加上限保护，避免异常 Timestamp 把进度推到荒谬位置；最后按时长收口。
+    var position = elapsed
+    if rate > 0, let stamped = info(dict, "Timestamp") as? Date {
+        let advanced = Date().timeIntervalSince(stamped)
+        if advanced > 0 && advanced < 86_400 {
+            position = elapsed + advanced * rate
+        }
+    }
+    if duration > 0 { position = min(position, duration) }
     var out: [String: Any] = [
         "playing": playing && rate != 0,
         "title": title,
         "artist": info(dict, "Artist") as? String ?? "",
         "album": info(dict, "Album") as? String ?? "",
-        "duration": number(info(dict, "Duration")) ?? 0,
-        "position": number(info(dict, "ElapsedTime")) ?? 0,
+        "duration": duration,
+        "position": position,
         "rate": rate,
         "bundleId": client.bundleId,
         "displayName": client.displayName,

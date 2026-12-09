@@ -1,6 +1,6 @@
 # 本地试装与测试集市
 
-在 Windows 上，用启用了 `sdk-js` 的岛仔打开「设置 → 插件」。已在使用岛仔时，可先从托盘退出当前实例，再启动试用版。可以双击[试用本地插件.cmd](../../spike/试用本地插件.cmd)编译并启动。等价的 PowerShell 命令在工作树根目录运行，试用数据放进 `target/local-trial`。
+在 Windows 上，用启用了 `sdk-js` 的岛仔打开「设置 → 插件」。已在使用岛仔时，可先从托盘退出当前实例，再启动试用版。在工作树根目录运行下面的 PowerShell 命令编译并启动，试用数据放进 `target/local-trial`。
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File spike/cargo-serial.ps1 build --locked --features sdk-js --bin daozai --target x86_64-pc-windows-msvc

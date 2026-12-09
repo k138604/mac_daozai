@@ -85,7 +85,7 @@
 | Windows 凭据管理器 | **依赖 Windows 生态** | `mail.rs`、`calendar.rs`、`api_quota.rs`、`qweather.rs` 等 | Keychain（已适配） | 已适配 |
 | Windows 事件日志诊断 | **依赖 Windows 生态** | `diagnostics.rs` | 纯日志文件打包 | 已适配 |
 | Gmail「使用 Windows 手动代理」 | **依赖 Windows 生态** | `mail_proxy.rs` | 在系统/浏览器层设置代理 | 无 |
-| `.cmd` 插件试用脚本 | **依赖 Windows 生态** | `spike/试用本地插件.cmd`、`spike/cargo-serial.ps1` | shell 脚本或 GUI 安装 | M4 阶段补 shell 版 |
+| `.cmd` 插件试用脚本 | **依赖 Windows 生态** | `spike/cargo-serial.ps1` | shell 脚本或 GUI 安装 | M4 阶段补 shell 版 |
 
 ## 7. 插件 SDK 能力
 
