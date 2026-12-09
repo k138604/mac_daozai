@@ -2329,6 +2329,10 @@ impl App {
         else {crate::smtc::POLL_BACKGROUND}
     }
 
+    /// 收起态/常驻位是否展示播放信息：音乐和已识别的视频都算。
+    /// 歌词、吉祥物唱歌等音乐专属行为仍只用 `is_music()` 判断。
+    pub(crate) fn has_playback(&self)->bool {!self.media.title.is_empty()}
+
     fn island_lyrics_active(&self)->bool {
         if self.side() {return false;}
         self.settings.island_lyrics && self.settings.visible_pages[0] && self.media.is_music() && self.media.playing
@@ -2655,7 +2659,7 @@ impl App {
         self.update_media(env,&ctx);
         let bell=self.notification_bell().is_some()&&!self.compact_notices();
         self.resident_power=(env.battery,env.charging);
-        let mut layout=Layout::new(self.settings.show_battery&&env.battery.is_some(),self.quota_bar_indices().len(),self.media.is_music()&&!bell,self.pomo.running,bell,self.pet_enabled(),self.weather_pill().is_some());
+        let mut layout=Layout::new(self.settings.show_battery&&env.battery.is_some(),self.quota_bar_indices().len(),self.has_playback()&&!bell,self.pomo.running,bell,self.pet_enabled(),self.weather_pill().is_some());
         let performance_bar=self.performance_on_bar();
         let performance_requested=self.performance_bar_enabled() && self.settings.performance_bar==crate::performance::BarStyle::Custom;
         let performance_visible=!env.fullscreen_hidden && !env.screen_locked &&
@@ -3301,7 +3305,7 @@ impl App {
             || !self.notice_width.settled(1.0);
         let pet_visible=self.pet_a>0.01 && !self.open && !minimal_pill;
         let ambient=!self.glassy() && self.effective_skin()==model::Skin::Fluid && self.fluid.animating() || self.pomo.running && (self.open && self.page==1 || !self.open && !minimal_pill && self.notice.is_none() && bar::animations_enabled())
-            || self.media.playing && (self.open && self.page==0 || !self.open && !minimal_pill && self.notice.is_none() && self.media.is_music())
+            || self.media.playing && (self.open && self.page==0 || !self.open && !minimal_pill && self.notice.is_none() && self.has_playback())
             || self.notice.as_ref().is_some_and(|notice|notice.meeting.is_some())
             || self.wireless_animating();
         #[cfg(feature="sdk-js")]
@@ -4276,7 +4280,7 @@ impl App {
         let hd = gx + battery_space*fit;
         let hc = hd + (date_w + 8.0)*fit;
         // 药丸起点布局
-        let has_music=self.media.is_music();
+        let has_playback=self.has_playback();
         let layout=self.resident.current();
         let pb=(local_cx+layout.x[bar::BATTERY].unwrap_or(0.0),15.0);
         let pcx=layout.x[bar::CLOCK].map_or(hc,|x|{
@@ -4340,7 +4344,7 @@ impl App {
                 }
             }
         }
-        if has_music && (p>0.1 || layout.x[bar::MUSIC].is_some()) {
+        if has_playback && (p>0.1 || layout.x[bar::MUSIC].is_some()) {
             let x=lerp(local_cx+layout.x[bar::MUSIC].unwrap_or(0.0),367.0-self.right_header_shift(),m);
             let y=lerp(15.0,18.0,m);
             paint::playback_bars(base,x,y,self.t,self.media.playing,theme::WHITE);
@@ -4466,7 +4470,7 @@ impl App {
             // 托盘固定在图钉左侧，播放时把声波留在托盘左侧。
             return if self.media.is_music() {56.0} else {28.0};
         }
-        if self.media.is_music() {28.0*smoothstep(0.0,0.65,self.hold_slot)}else{0.0}
+        if self.has_playback() {28.0*smoothstep(0.0,0.65,self.hold_slot)}else{0.0}
     }
 
     #[cfg(windows)]
@@ -4490,7 +4494,7 @@ impl App {
 
     fn draw_hold_open(&mut self,c:&Card) {
         // 声波先让出位置，再显示图钉；收回时按相反顺序。
-        let alpha=smoothstep(if self.media.is_music(){0.65}else{0.0},1.0,self.hold_slot);
+        let alpha=smoothstep(if self.has_playback(){0.65}else{0.0},1.0,self.hold_slot);
         if alpha<=0.001 {return;}
         let Some(button)=c.edge_control(354.0,5.0,25.0,26.0) else{return;};
         let visible=self.shows_hold_open();
@@ -5118,7 +5122,10 @@ impl App {
     /// 媒体进度在两次 SMTC 刷新之间按时间外推，进度条才会连续走动。
     fn update_media(&mut self, env: &Env, ctx: &egui::Context) {
         let m = &env.media;
-        if !self.module_on(MUSIC_PAGE) || !m.is_music() {
+        // 音乐和浏览器视频都进岛仔的播放页；未识别的浏览器页面仍不占用音乐位。
+        // 视频不触发歌词、吉祥物唱歌等音乐专属行为（那些地方仍用 is_music()）。
+        let kind = m.kind();
+        if !self.module_on(MUSIC_PAGE) || !matches!(kind, crate::smtc::MediaKind::Music | crate::smtc::MediaKind::Video) {
             self.music_seek_ui=None;
             self.music_restart_at=None;
             self.music_volume_ui=None;
@@ -5135,6 +5142,8 @@ impl App {
             self.media_anchor = (m.title.clone(), m.position, env.t, m.playing);
         }
         let mut np = m.clone();
+        // 把 kind() 的判定写回状态，UI 和测试都能直接看到这是音乐还是视频。
+        np.playback_type = kind;
         if self.media.source!=m.source || m.volume.is_none(){self.music_volume_open=false;}
         if self.media.source!=m.source || self.t>=self.music_volume_quiet_until || m.volume.is_none() {
             self.music_volume_ui=m.volume;

@@ -141,7 +141,7 @@ impl crate::app::App {
                 let dx=if is_dragged{pointer.map(|p|((p.x-origin.x)/scale-(left+width/2.0)).clamp(-left,layout.width-left-width)).unwrap_or(0.0)}else{0.0};
                 if is_dragged {ui.ctx().set_cursor_icon(egui::CursorIcon::Grabbing);}
                 else if response.hovered(){ui.painter().rect_filled(rect,6.0,Color32::from_white_alpha(18));}
-                let active=match slot{CLOCK=>clock.is_some()||day.is_some(),BATTERY=>self.settings.show_battery&&self.resident_power.0.is_some(),WEATHER=>weather_snapshot.is_some(),PET=>self.pet_enabled()&&!self.side(),QUOTA=>count>0,MUSIC=>self.media.is_music(),FOCUS=>self.pomo.running,PERFORMANCE=>self.performance_on_bar(),BLUETOOTH=>wireless_width>0.0,
+                let active=match slot{CLOCK=>clock.is_some()||day.is_some(),BATTERY=>self.settings.show_battery&&self.resident_power.0.is_some(),WEATHER=>weather_snapshot.is_some(),PET=>self.pet_enabled()&&!self.side(),QUOTA=>count>0,MUSIC=>self.has_playback(),FOCUS=>self.pomo.running,PERFORMANCE=>self.performance_on_bar(),BLUETOOTH=>wireless_width>0.0,
                     #[cfg(feature="sdk-js")]
                     _=>plugin.is_some_and(|(_,_,display)|display.is_some()),
                     #[cfg(not(feature="sdk-js"))]

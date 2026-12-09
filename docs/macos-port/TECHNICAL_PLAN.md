@@ -139,7 +139,7 @@ cargo test   --target aarch64-apple-darwin
 
 1. **命令行二进制要显式激活一次**，窗口才会真正上屏（原型调用 `NSApp.activate()`）；打包成 `.app` 后交给 `LSUIElement` / accessory 策略，M1 再验证。
 2. **egui 默认字体不含中文字形**，原型中的中文全部显示为方框。正式版必须注册中文字体（系统 PingFang 或随包 Noto Sans SC），列为 M1 阻塞项。
-3. **本机是 Mac mini M4 + 5K 外接屏，没有物理刘海**，因此摄像头遮挡、全屏 App 之上的表现仍需在带刘海的 MacBook Pro 上复核。截图链路上 `CGWindowListCreateImage` 在 macOS 15 已废弃，改用 `screencapture -l <window-id>` 或 ScreenCaptureKit。
+3. **本机是 Mac mini M4 + 5K 外接屏，没有物理刘海**，因此摄像头遮挡仍需在带刘海的 MacBook Pro 上复核；全屏 App 之上后续实测确认普通 `NSWindow` 不可见，需 `NSPanel` 改造（见 [HANDOFF.md](HANDOFF.md)）。截图链路上 `CGWindowListCreateImage` 在 macOS 15 已废弃，改用 `screencapture -l <window-id>` 或 ScreenCaptureKit。
 
 ### M1 外壳能力实测（2026-12-08，同一台 M4）
 

@@ -62,6 +62,6 @@ M0_FAKE_SAFE_TOP=47 ./target/aarch64-apple-darwin/debug/macos-shell-proto --prob
 - 本机菜单栏不进截图链路，托盘图标只做了程序级验证，视觉位置需在日常桌面会话确认。
 - 固定 82 pt 高度时底部「退出」按钮略被裁切，正式版按内容自适应。
 - 第二个实例目前只打印警告，不自动退出、不唤起已有窗口；正式版需要补齐。
-- 本机无物理刘海，摄像头遮挡与全屏 App 之上的表现需在带刘海的 MacBook Pro 复核。
+- 本机无物理刘海，摄像头遮挡需在带刘海的 MacBook Pro 复核；全屏 App 之上已实测：普通 `NSWindow` 无法进入其他 App 的原生全屏 Space，需 `NSPanel` 改造，详见[交接记录](../../docs/macos-port/HANDOFF.md)。
 
 详细结论见 [docs/macos-port/TECHNICAL_PLAN.md](../../docs/macos-port/TECHNICAL_PLAN.md) 的「M0 实测记录」和「M1 外壳能力实测」。

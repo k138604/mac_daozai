@@ -51,8 +51,11 @@ impl NowPlaying {
         if ["chrome","msedge","firefox","brave","opera"].iter().any(|name|source.contains(name)) {
             let album=self.album.trim().to_lowercase();
             if ["youtube","bilibili","抖音","哔哩哔哩"].contains(&album.as_str()){return MediaKind::Video;}
-            // 视频作者也可能被放进 Artist；浏览器缺少专辑信息时不自动认作歌曲。
-            if album.is_empty(){return MediaKind::Unknown;}
+            // 浏览器缺少专辑信息时：连歌手都没有的基本是网页视频（B站/YouTube/普通播放器）；
+            // 有歌手但没专辑仍按旧规则不自动认作歌曲，避免把视频作者当成歌手。
+            if album.is_empty(){
+                return if self.artist.trim().is_empty(){MediaKind::Video}else{MediaKind::Unknown};
+            }
         }
         if self.artist.trim().is_empty(){MediaKind::Unknown}else{MediaKind::Music}
     }
@@ -948,6 +951,15 @@ mod tests {
         np.title="阿拉斯加海湾".into();np.artist="蓝心羽".into();np.album="阿拉斯加海湾".into();
         assert_eq!(np.kind(),MediaKind::Music,"网易云网页版的完整歌曲元数据仍应识别为音乐");
         np.source="Spotify.exe".into();np.album.clear();assert_eq!(np.kind(),MediaKind::Music,"音乐客户端不强制要求专辑信息");
+    }
+
+    #[test]
+    fn browser_media_without_metadata_is_treated_as_video(){
+        // B站/YouTube 等网页视频通常只有标题，没有专辑和歌手；应归为视频而不是「未知」，
+        // 这样桥接读到后岛仔才能显示播放信息（音乐依旧由优先级规则压过视频）。
+        let np=NowPlaying{title:"网页视频".into(),source:"Chrome".into(),..Default::default()};
+        assert_eq!(np.kind(),MediaKind::Video);
+        assert!(!np.is_music());
     }
 
     #[test]

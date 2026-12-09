@@ -74,7 +74,8 @@ impl App {
     pub(crate) fn page_music(&mut self, c: &Card, _env: &Env, cmds: &mut Vec<Cmd>) {
         let np=self.media.clone();
         let has=!np.title.is_empty();
-        let with_lyrics=has && self.show_lyrics;
+        // 浏览器视频也显示标题/进度/控制，但不进入歌词布局、不改变用户的歌词偏好。
+        let with_lyrics=has && np.is_music() && self.show_lyrics;
         let glassy=self.glassy();
         let glass_gpu=c.live && self.glass_controls_ready();
         let ctx=c.ui.ctx().clone();
@@ -178,7 +179,7 @@ impl App {
             }
             (response,card)
         };
-        let (lyrics_button,lyrics_card)=btn(74.0,26.0,"m-lyr",has,#[cfg(all(windows, feature = "sdk-material"))] ControlRole::Lyric);
+        let (lyrics_button,lyrics_card)=btn(74.0,26.0,"m-lyr",has && np.is_music(),#[cfg(all(windows, feature = "sdk-material"))] ControlRole::Lyric);
         lyrics_card.text(74.0,y+5.0,crate::tr!("词", "Lyrics"),14.0,W::Semibold,if !has {ic}else if self.show_lyrics {theme::WHITE}else{theme::GRAY},H::Center);
         let (previous,previous_card)=btn(162.0,30.0,"m-prev",has,#[cfg(all(windows, feature = "sdk-material"))] ControlRole::Prev);
         paint::skip(&previous_card,162.0,y,-1.0,ic);
@@ -206,7 +207,7 @@ impl App {
             if next.clicked() {self.music_restart_at=Some(self.t);self.music_seek_ui=None;cmds.push(Cmd::Media(Transport::Next));}
         }
         if lyrics_button.on_hover_text(if self.show_lyrics {crate::tr!("隐藏歌词", "Hide lyrics")}else{crate::tr!("显示歌词", "Show lyrics")}).clicked() {
-            if !has {self.say(crate::tr!("先放一首歌吧", "Play a song first"));}
+            if !np.is_music() {self.say(crate::tr!("先放一首歌吧", "Play a song first"));}
             else {
                 self.show_lyrics=!self.show_lyrics;
                 self.settings.lyrics_enabled=self.show_lyrics;
@@ -214,7 +215,7 @@ impl App {
             }
         }
         // 岛上歌词是横向的，只在顶部停靠时提供。
-        if has && !self.side() {
+        if has && np.is_music() && !self.side() {
             let on=self.settings.island_lyrics;
             let (button,button_card)=paint::material_capsule(c,279.0,108.0,68.0,20.0,"m-island-lyrics",
                 if on {Color32::from_gray(39)}else{Color32::from_gray(22)},Color32::from_gray(47),

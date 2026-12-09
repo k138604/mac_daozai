@@ -41,7 +41,7 @@
 - 注意 `CGWarpMouseCursorPosition`（合成鼠标/截图脚本用）是**左上原点**，与 NSEvent 相反——混用会再次踩坑。
 - macOS 逻辑点 ≠ 物理像素，不要再除以 `pixels_per_point`（Windows 的老逻辑在 macOS 上会让 cursor 变成负数、永不命中）。
 - **层级**：`with_always_on_top()` 实际只设到 layer=3（floating），压不住菜单栏；必须显式 `setLevel(24/25)`，全屏置顶时用更高层级。
-- **全屏置顶（macOS 15+ 机制变化）**：仅靠旧的 `FullScreenAuxiliary` 标志，窗口会在其他 App 的全屏 Space 被系统隐藏。Apple 新增 `CanJoinAllApplications`（专用于浮窗/系统覆盖层），与 `Auxiliary`/`Primary` **互斥，只能选一个**。当前组合：`CanJoinAllSpaces | Stationary | IgnoresCycle | FullScreenAuxiliary | CanJoinAllApplications`。是否盖住全屏窗口由 `show_on_fullscreen` 控制的层级决定。
+- **全屏置顶（实测结论：当前架构不支持）**：macOS 15+ 仅靠旧的 `FullScreenAuxiliary`，窗口会在其他 App 的全屏 Space 被系统隐藏；补上 `CanJoinAllApplications`（与 `Auxiliary`/`Primary` **互斥，只能选一个**）后，当前组合是 `CanJoinAllSpaces | Stationary | IgnoresCycle | FullScreenAuxiliary | CanJoinAllApplications`。打开「全屏时显示岛仔」时窗口层级确实抬到 1001，但窗口在 Chrome 全屏 Space 里 `onscreen=false`，截图也看不到。关闭「隐藏 Dock 图标」、让浏览器重新进入全屏均无效。Apple 官方答复：覆盖其他 App 的全屏 Space 需要 accessory 激活策略 + `NSPanel` 的 `.nonactivatingPanel` 风格 + 足够高的层级；当前 winit 创建的是普通 `NSWindow`。曾尝试给现有窗口补面板风格和持续前置，实测无效，已全部回退。后续要支持需把主岛窗口改成 `NSPanel`，属于较大改造。
 - **隐藏 Dock**：`NSApplication::setActivationPolicy(.accessory)` 运行时切换；切换前先读 `activationPolicy()`，避免对相同策略重复调用返回 false 刷警告；切换后 `makeKeyAndOrderFront` + `activate` 保证窗口在前。
 
 ### 3.2 中文字体
@@ -142,7 +142,7 @@ cargo test --target aarch64-apple-darwin --lib -- --test-threads=1
 - Developer ID 证书与公证（当前 ad-hoc 签名）。
 - 带刘海 MacBook Pro 的实机复核（本机为无刘海 M4 Mac mini + 5K 外接屏）。
 - `main.rs`/`app.rs` 中的 `cfg(windows)` 死分支（用户选择保留）。
-- 全屏置顶在浏览器原生全屏下的最终体验需用户实测确认（机制已修，开关需用户自行打开）。
+- 其他 App 原生全屏 Space 中岛仔不可见是已知限制（见 3.1 节实测结论）；要支持需把主窗口改为 `NSPanel`，本次未做。
 - 播放中途/切歌瞬间的进度与封面短暂空窗。
 
 ---

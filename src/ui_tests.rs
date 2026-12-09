@@ -2240,7 +2240,7 @@ fn settings_opening_restores_focus_once_without_becoming_topmost() {
 }
 
 #[test]
-fn web_video_is_hidden_without_changing_music_preferences(){
+fn web_video_is_visible_without_changing_music_preferences(){
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
     let mut h=H::new();
     h.app.opts.fetch_lyrics=true;h.app.show_lyrics=true;
@@ -2250,15 +2250,17 @@ fn web_video_is_hidden_without_changing_music_preferences(){
     let (tx,rx)=std::sync::mpsc::channel();h.app.ly.rx=Some(rx);
     h.media=crate::smtc::NowPlaying{title:"小唐的Token的抖音 - 抖音".into(),playing:true,duration:17.0,..Default::default()};
     h.frame(vec![]);
-    assert!(h.app.media.title.is_empty() && !h.app.media.playing,"视频标题和播放状态不应进入岛内音乐页面");
+    assert_eq!(h.app.media.title,"小唐的Token的抖音 - 抖音","浏览器视频应显示在岛仔播放页");
+    assert!(h.app.media.playing,"浏览器视频的播放状态应进入岛仔");
+    assert_eq!(h.app.media.playback_type,crate::smtc::MediaKind::Video);
     assert!(h.app.ly.key.is_empty(),"视频不应建立歌曲取词任务");
     assert!(h.app.ly.lyrics.is_none() && h.app.ly.error.is_none(),"切到视频应清除上一首歌词和歌词错误");
     assert!(tx.send(Ok((crate::lyrics::parse_lrc("[00:01.00]late song"),false))).is_err(),"视频不能接收旧歌曲迟到的查询结果");
     h.hover(Pos2::new(WIN_W/2.0,12.0),1.0);
     h.click(H::local(74.0,118.0));
-    assert!(h.app.show_lyrics,"视频页面的标签不应切换用户的歌曲歌词偏好");
+    assert!(h.app.show_lyrics,"视频页面的歌词按钮不应切换用户的歌曲歌词偏好");
     h.click(H::local(210.5,118.0));
-    assert!(!h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Media(_))),"音乐页不应控制被隐藏的视频");
+    assert!(h.cmds.iter().any(|cmd|matches!(cmd,crate::app::Cmd::Media(crate::smtc::Transport::Toggle))),"识别到的视频应能播放/暂停");
     assert!(!matches!(h.app.pet_state(),crate::extras::PetState::Music),"视频不应触发听歌表情");
     h.app.opts.fetch_lyrics=false;
     h.media=crate::smtc::NowPlaying{title:"Track".into(),artist:"Artist".into(),duration:120.0,..Default::default()};
@@ -3282,12 +3284,19 @@ fn music_header_shortcut_disappears_when_module_is_disabled() {
 }
 
 #[test]
-fn music_header_shortcut_is_absent_without_music_and_keeps_settings_clickable() {
+fn music_header_shortcut_is_absent_without_playback_and_keeps_settings_clickable() {
     let _g=ENV_LOCK.lock().unwrap_or_else(|e|e.into_inner());
-    for media in [crate::smtc::NowPlaying::default(),crate::smtc::NowPlaying{title:"Video".into(),artist:"Channel".into(),playing:true,playback_type:crate::smtc::MediaKind::Video,..Default::default()}] {
+    // 没有播放内容时顶部是设置按钮；有视频时同一位置是播放页入口（音乐仍优先）。
+    for (media,expected_page) in [
+        (crate::smtc::NowPlaying::default(),4),
+        (crate::smtc::NowPlaying{title:"Video".into(),artist:"Channel".into(),playing:true,playback_type:crate::smtc::MediaKind::Video,..Default::default()},crate::app::MUSIC_PAGE),
+    ] {
         let mut h=H::new();h.media=media;h.app.show_page(4);h.hover(H::local(300.0,60.0),0.8);
-        h.click(H::local(367.0,18.0));assert_eq!(h.app.page,4);assert!(!h.app.settings_open);
-        h.click(H::local(394.0,18.0));assert!(h.app.settings_open);assert_eq!(h.app.settings_tab,4);
+        h.click(H::local(367.0,18.0));assert_eq!(h.app.page,expected_page);
+        if expected_page==4 {
+            assert!(!h.app.settings_open);
+            h.click(H::local(394.0,18.0));assert!(h.app.settings_open);assert_eq!(h.app.settings_tab,4);
+        }
     }
 }
 
