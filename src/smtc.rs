@@ -372,7 +372,9 @@ fn kugou_repeated_samples_do_not_freeze_lyrics() {
 
 #[test]
 fn other_clients_repeated_samples_keep_the_clock_running() {
-    for source in ["QQMusic.exe","SodaMusic.exe","Spotify.exe","cloudmusic.exe","msedge.exe"] {
+    // macOS 媒体桥接上报的来源也在列：这类来源的 position 是静态快照，
+    // 必须靠沿用采样时刻才能让进度前进，否则进度条会一直停在 0。
+    for source in ["QQMusic.exe","SodaMusic.exe","Spotify.exe","cloudmusic.exe","msedge.exe","electron","Chrome"] {
         let mut clock=PlaybackClock::default();
         let start=std::time::Instant::now();
         let mut media=NowPlaying{source:source.into(),title:"歌曲".into(),artist:"歌手".into(),album:"专辑".into(),
@@ -497,6 +499,11 @@ pub fn spawn_poller(state: Shared,ctx:eframe::egui::Context)->Poller {
             let native_pending=false;
             let mut np=choose_media_for_source(system,native,&selected_source,native_pending).unwrap_or_default();
             memory.update(&mut np,std::time::Instant::now());
+            // 让本地播放时钟推进静态进度：macOS 媒体桥接上报的是快照位置（如 Electron 播放器
+            // 每帧都返回同一个 position），若每次采样都沿用新的 sampled_at，界面外推的
+            // elapsed() 会永远从 0 起算，进度条看起来一直停在 0。连续同一首歌、同一位置时
+            // PlaybackClock 会保留首次采样时刻，进度才能随时间正常前进。
+            playback_clock.update(&mut np);
             np.volume=volume.poll(&np.source);
             if !np.source.is_empty(){selected_source=np.source.clone();}
             let idle=np.title.is_empty();
