@@ -105,12 +105,35 @@ fn parse(raw: &str, app: &str) -> Option<NowPlaying> {
     })
 }
 
+/// 封面解码缓存：桥接每 400ms 返回一次快照，同一首歌的封面字节完全相同。
+/// 必须复用同一个 Arc，否则 UI 侧 Arc::ptr_eq 判断会每帧重新上传纹理（浪费 GPU）。
+/// 封面字节变化（切歌/换封面）才重新解码；解码失败清缓存，避免出现上一首的旧封面。
+fn cached_artwork(bytes: Option<&[u8]>) -> Option<std::sync::Arc<eframe::egui::ColorImage>> {
+    use std::sync::Mutex;
+    static CACHE: Mutex<Option<(Vec<u8>, std::sync::Arc<eframe::egui::ColorImage>)>> =
+        Mutex::new(None);
+    let Some(bytes) = bytes else { return None; };
+    let Ok(mut cache) = CACHE.lock() else {
+        return crate::smtc::decode_artwork(bytes).map(std::sync::Arc::new);
+    };
+    if let Some((old, image)) = &*cache {
+        if old == bytes {
+            return Some(image.clone());
+        }
+    }
+    let image = crate::smtc::decode_artwork(bytes).map(std::sync::Arc::new);
+    *cache = image.as_ref().map(|img| (bytes.to_vec(), img.clone()));
+    image
+}
+
 /// 把桥接快照映射成 UI 使用的 NowPlaying。
 ///
 /// 系统「正在播放」里既有音乐客户端，也有浏览器播放的视频（B站/YouTube），
 /// 不能一律当作音乐：先用曲名/来源识别出真实类型，再写回 playback_type，
 /// 供优先级排序和媒体记忆逻辑使用，避免视频占据岛仔的音乐位。
 fn from_snapshot(snap: crate::nowplaying_bridge::Snapshot) -> NowPlaying {
+    // 先取封面（借用 snap.artwork_data），再 move 其它字段进 NowPlaying。
+    let artwork = cached_artwork(snap.artwork_data.as_deref());
     let mut media = NowPlaying {
         title: snap.title,
         artist: snap.artist,
@@ -122,7 +145,7 @@ fn from_snapshot(snap: crate::nowplaying_bridge::Snapshot) -> NowPlaying {
         sampled_at: Some(Instant::now()),
         event_time_ms: None,
         duration: snap.duration,
-        artwork: None,
+        artwork,
         playback_type: MediaKind::Music,
         volume: None,
     };
@@ -389,6 +412,38 @@ mod tests {
         };
         let media = from_snapshot(snap);
         assert!(media.is_music());
+    }
+
+    #[test]
+    fn from_snapshot_decodes_artwork_and_reuses_cached_image() {
+        use std::sync::Arc;
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(8, 8, image::Rgb([24, 120, 210])));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut cursor, image::ImageFormat::Png).unwrap();
+        let bytes = cursor.get_ref().clone();
+        let snap = || crate::nowplaying_bridge::Snapshot {
+            title: "稻香".into(),
+            artist: "周杰伦".into(),
+            artwork_data: Some(bytes.clone()),
+            artwork_id: "abc123".into(),
+            ..Default::default()
+        };
+        let first = from_snapshot(snap());
+        let second = from_snapshot(snap());
+        let artwork = first.artwork.expect("封面应解码成 ColorImage");
+        // decode_artwork 统一缩放到最长边 256（小图也会放大）。
+        assert_eq!(artwork.size, [256, 256]);
+        let second_artwork = second.artwork.expect("第二次也应拿到封面");
+        assert!(Arc::ptr_eq(&artwork, &second_artwork), "相同封面字节应复用同一 Arc，避免每帧重传纹理");
+    }
+
+    #[test]
+    fn from_snapshot_without_artwork_leaves_it_none() {
+        let media = from_snapshot(crate::nowplaying_bridge::Snapshot {
+            title: "纯音乐".into(),
+            ..Default::default()
+        });
+        assert!(media.artwork.is_none());
     }
 
     #[test]

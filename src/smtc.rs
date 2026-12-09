@@ -137,7 +137,9 @@ impl ArtworkCache {
     }
 }
 
-fn decode_artwork(bytes:&[u8])->Option<eframe::egui::ColorImage> {
+/// 解码封面字节为 UI 用的 ColorImage（限尺寸、限内存、统一缩到 256×256）。
+/// pub(crate) 供 macOS 媒体桥接复用同一套解码与资源上限策略。
+pub(crate) fn decode_artwork(bytes:&[u8])->Option<eframe::egui::ColorImage> {
     let decoded=(||{
         if bytes.len()>8*1024*1024{return None;}
         let mut reader=image::ImageReader::new(std::io::Cursor::new(bytes)).with_guessed_format().ok()?;

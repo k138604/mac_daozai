@@ -106,10 +106,15 @@ pub(crate) struct Snapshot {
     pub duration: f64,
     pub position: f64,
     pub source: String,
+    /// 封面原图字节（Swift 输出 base64，这里已解码）；MediaRemote 通常给 JPEG。
+    pub artwork_data: Option<Vec<u8>>,
+    /// 封面标识，随歌曲/封面变化；上层据此缓存解码结果，避免重复解码。
+    pub artwork_id: String,
 }
 
 /// 解析 JSON 快照。用 serde_json::Value 容错处理，缺字段用默认值。
 pub(crate) fn parse_snapshot(raw: &str) -> Option<Snapshot> {
+    use base64::Engine;
     let value: serde_json::Value = serde_json::from_str(raw).ok()?;
     let title = value.get("title")?.as_str()?.to_string();
     if title.is_empty() {
@@ -118,6 +123,17 @@ pub(crate) fn parse_snapshot(raw: &str) -> Option<Snapshot> {
     let number = |key: &str| -> f64 {
         value.get(key).and_then(|v| v.as_f64()).unwrap_or(0.0)
     };
+    // 封面解码失败（无效 base64 / 空数据）只当作没有封面，不影响曲名等其它字段。
+    let artwork_data = value
+        .get("artworkData")
+        .and_then(|v| v.as_str())
+        .and_then(|s| base64::engine::general_purpose::STANDARD.decode(s).ok())
+        .filter(|bytes| !bytes.is_empty());
+    let artwork_id = value
+        .get("artworkId")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .to_string();
     Some(Snapshot {
         playing: value.get("playing").and_then(|v| v.as_bool()).unwrap_or(false),
         title,
@@ -126,6 +142,8 @@ pub(crate) fn parse_snapshot(raw: &str) -> Option<Snapshot> {
         duration: number("duration"),
         position: number("position"),
         source: value.get("source").and_then(|v| v.as_str()).unwrap_or("System").to_string(),
+        artwork_data,
+        artwork_id,
     })
 }
 
@@ -160,5 +178,27 @@ mod tests {
         assert!(!snap.playing);
         assert_eq!(snap.source, "System");
         assert_eq!(snap.duration, 0.0);
+    }
+
+    #[test]
+    fn parse_snapshot_decodes_artwork_base64() {
+        use base64::Engine;
+        // 用一张 2×2 JPEG 模拟桥接上报的封面字节。
+        let image = image::DynamicImage::ImageRgb8(image::RgbImage::from_pixel(2, 2, image::Rgb([1, 2, 3])));
+        let mut cursor = std::io::Cursor::new(Vec::new());
+        image.write_to(&mut cursor, image::ImageFormat::Jpeg).unwrap();
+        let encoded = base64::engine::general_purpose::STANDARD.encode(cursor.get_ref());
+        let raw = format!(r#"{{"title":"稻香","artworkData":"{encoded}","artworkId":"abc123"}}"#);
+        let snap = parse_snapshot(&raw).unwrap();
+        assert_eq!(snap.artwork_data.as_deref(), Some(cursor.get_ref().as_slice()));
+        assert_eq!(snap.artwork_id, "abc123");
+    }
+
+    #[test]
+    fn parse_snapshot_ignores_invalid_artwork_without_losing_track() {
+        let snap = parse_snapshot(r#"{"title":"稻香","artworkData":"!!!not-base64"}"#).unwrap();
+        assert_eq!(snap.title, "稻香");
+        assert!(snap.artwork_data.is_none());
+        assert!(snap.artwork_id.is_empty());
     }
 }

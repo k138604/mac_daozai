@@ -85,7 +85,8 @@ private func fetchClient() -> (bundleId: String, displayName: String) {
 }
 
 /// 导出：查询正在播放。输出单行 JSON。
-/// 字段：playing,title,artist,album,duration,position,rate,bundleId,source
+/// 字段：playing,title,artist,album,duration,position,rate,bundleId,displayName,source,
+///       artworkData（封面原图 base64）、artworkId（封面标识）。
 @_cdecl("mr_query")
 public func mr_query() -> Int32 {
     let sem = DispatchSemaphore(value: 0)
@@ -106,7 +107,7 @@ public func mr_query() -> Int32 {
     }
     let rate = number(info(dict, "PlaybackRate")) ?? 0
     let client = fetchClient()
-    let out: [String: Any] = [
+    var out: [String: Any] = [
         "playing": playing && rate != 0,
         "title": title,
         "artist": info(dict, "Artist") as? String ?? "",
@@ -118,6 +119,15 @@ public func mr_query() -> Int32 {
         "displayName": client.displayName,
         "source": sourceName(client.bundleId, client.displayName),
     ]
+    // 封面原图：MediaRemote 的 ArtworkData 是 NSData（通常 JPEG/PNG），转 base64 交给
+    // Rust 侧解码成 ColorImage。限制 4MB 防止异常上报撑爆 JSON（解码侧还有 8MB 上限）。
+    // ArtworkIdentifier 是封面标识，随歌曲/封面变化，Rust 侧据此缓存、避免重复解码。
+    if let artwork = info(dict, "ArtworkData") as? Data, artwork.count <= 4 * 1024 * 1024 {
+        out["artworkData"] = artwork.base64EncodedString()
+    }
+    if let artworkId = info(dict, "ArtworkIdentifier") as? String {
+        out["artworkId"] = artworkId
+    }
     emitJSON(out)
     return 0
 }
