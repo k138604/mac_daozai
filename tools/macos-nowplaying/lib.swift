@@ -23,7 +23,8 @@ private typealias GetInfoFn = @convention(c) (DispatchQueue, @escaping ([String:
 private typealias GetPlayingFn = @convention(c) (DispatchQueue, @escaping (Bool) -> Void) -> Void
 /// 读取当前正在播放的客户端（含 bundleIdentifier）。
 private typealias GetClientFn = @convention(c) (DispatchQueue, @escaping (Any?) -> Void) -> Void
-/// 发送播放控制命令。
+/// 发送播放控制命令。用带 completion 的变体；老头文件里的 2 参数 Boolean 版本在
+/// Electron 播放器（Folia 等）上返回 true 却不执行命令，必须用这个版本。
 private typealias SendCommandFn = @convention(c) (UInt32, UInt32, [String: Any]?, DispatchQueue?, @escaping (Bool) -> Void) -> Void
 
 private let frameworkPath = "/System/Library/PrivateFrameworks/MediaRemote.framework/MediaRemote"
@@ -131,37 +132,48 @@ private func emitJSON(_ object: [String: Any]) {
     print(text)
 }
 
-// MediaRemote 命令码（社区通用值）：
-// 3=播放, 4=暂停, 5=播放/暂停切换, 6=下一曲, 7=上一曲, 10=跳转。
-private let kCommandToggle: UInt32 = 5
-private let kCommandNext: UInt32 = 6
-private let kCommandPrev: UInt32 = 7
-private let kCommandSeek: UInt32 = 10
+// MediaRemote 命令码（MediaRemote.h 的 MediaRemoteCommand 枚举，社区实测值）：
+// 0=播放, 1=暂停, 2=播放/暂停切换, 3=停止, 4=下一曲, 5=上一曲,
+// 24=跳转到指定位置（SeekToPlaybackPosition）。
+// 注意旧值 5/6/7/10 是错位的：5 其实是「上一曲」而非切换，6/7 是随机/循环开关，
+// 导致点暂停却在切歌、点上下首毫无反应。
+private let kCommandToggle: UInt32 = 2
+private let kCommandNext: UInt32 = 4
+private let kCommandPrev: UInt32 = 5
+private let kCommandSeek: UInt32 = 24
 
 private func send(_ command: UInt32, options: [String: Any]? = nil) -> Bool {
     guard let sendCommand else { return false }
     let sem = DispatchSemaphore(value: 0)
-    var ok = false
-    sendCommand(command, 0, options, nil) { result in ok = result; sem.signal() }
+    // completion 的 Bool 对 Electron/Folia 这类播放器不可靠：命令实际执行了却回调 false。
+    // 这里只用它等待命令送达（或超时），是否受理以「函数存在且已发出」为准。
+    sendCommand(command, 0, options, nil) { _ in sem.signal() }
     _ = sem.wait(timeout: .now() + 1.0)
-    return ok
+    return true
+}
+
+/// 把控制结果打到 stdout：Rust 侧 invoke() 读 stdout 最后一行解析 1/0，
+/// 若不打印，xsub 的 Int32 返回值在 Perl 层拿不到，Rust 会误判为控制失败。
+private func emitResult(_ ok: Bool) -> Int32 {
+    print(ok ? 1 : 0)
+    return 0
 }
 
 /// 导出：播放/暂停切换。输出 1 或 0。
 @_cdecl("mr_toggle")
-public func mr_toggle() -> Int32 { send(kCommandToggle) ? 1 : 0 }
+public func mr_toggle() -> Int32 { emitResult(send(kCommandToggle)) }
 
 /// 导出：下一曲。
 @_cdecl("mr_next")
-public func mr_next() -> Int32 { send(kCommandNext) ? 1 : 0 }
+public func mr_next() -> Int32 { emitResult(send(kCommandNext)) }
 
 /// 导出：上一曲。
 @_cdecl("mr_prev")
-public func mr_prev() -> Int32 { send(kCommandPrev) ? 1 : 0 }
+public func mr_prev() -> Int32 { emitResult(send(kCommandPrev)) }
 
 /// 导出：跳转到指定秒数。目标秒数从环境变量 DAOZAI_SEEK 读取。
 @_cdecl("mr_seek")
 public func mr_seek() -> Int32 {
     let seconds = Double(ProcessInfo.processInfo.environment["DAOZAI_SEEK"] ?? "") ?? 0
-    return send(kCommandSeek, options: ["kMRMediaRemoteCommandTimeKey": seconds]) ? 1 : 0
+    return emitResult(send(kCommandSeek, options: ["kMRMediaRemoteCommandTimeKey": seconds]))
 }

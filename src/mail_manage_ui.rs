@@ -226,6 +226,10 @@ impl App{
     fn account()->Account{Account{email:"test@example.com".into(),provider:crate::mail::Provider::Qq,custom:None,enabled:true,use_windows_proxy:false}}
     #[test]fn failed_server_operation_keeps_the_message_and_reports_error(){
         let ctx=eframe::egui::Context::default();let mut app=App::new(&ctx,Default::default());let a=account();app.mail.accounts=vec![a.clone()];
+        // App::new 会加载本机真实配置；邮件模块可能被用户关掉，导致 mail_manage_request 在
+        // module_on 检查处直接返回。本测试只验证服务器失败的错误处理，显式开启邮件模块，
+        // 不依赖运行机器的配置状态。
+        app.settings.visible_pages[crate::app::MAIL_PAGE]=true;
         app.mail_manage_request(None,Folder::Inbox,Action::Load);
         assert!(app.mail.manage.pending.contains("test@example.com"));
         let request=match app.pending.pop().unwrap(){Cmd::MailManage(r)=>r,_=>panic!()};
