@@ -106,8 +106,12 @@ fn parse(raw: &str, app: &str) -> Option<NowPlaying> {
 }
 
 /// 把桥接快照映射成 UI 使用的 NowPlaying。
+///
+/// 系统「正在播放」里既有音乐客户端，也有浏览器播放的视频（B站/YouTube），
+/// 不能一律当作音乐：先用曲名/来源识别出真实类型，再写回 playback_type，
+/// 供优先级排序和媒体记忆逻辑使用，避免视频占据岛仔的音乐位。
 fn from_snapshot(snap: crate::nowplaying_bridge::Snapshot) -> NowPlaying {
-    NowPlaying {
+    let mut media = NowPlaying {
         title: snap.title,
         artist: snap.artist,
         album: snap.album,
@@ -121,7 +125,9 @@ fn from_snapshot(snap: crate::nowplaying_bridge::Snapshot) -> NowPlaying {
         artwork: None,
         playback_type: MediaKind::Music,
         volume: None,
-    }
+    };
+    media.playback_type = media.kind();
+    media
 }
 
 /// 缓存最近一次桥接结果：轮询间隔 250ms，避免每帧都启动 perl 进程。
@@ -146,26 +152,61 @@ fn cached_bridge_query() -> Option<crate::nowplaying_bridge::Snapshot> {
     value
 }
 
-/// 查询当前正在播放的媒体。
-/// 优先读系统正在播放信息（覆盖浏览器/网易云等），桥接不可用时回退到 AppleScript。
-pub(crate) fn query() -> Option<NowPlaying> {
-    if let Some(snap) = cached_bridge_query() {
-        return Some(from_snapshot(snap));
+/// 单个媒体候选的优先级（数值越小越优先）：
+/// 播放中的音乐(0) > 暂停的音乐(1) > 播放中的视频(2) > 其他(3)。
+/// 这样音乐永远排在视频前面，避免浏览器视频占住岛仔的音乐位。
+fn media_rank(media: &NowPlaying) -> u8 {
+    match (media.is_music(), media.playing) {
+        (true, true) => 0,
+        (true, false) => 1,
+        (false, true) => 2,
+        (false, false) => 3,
     }
-    // 兜底：逐个查 AppleScript 播放器。优先正在播放，都暂停时取第一个有曲目的。
-    let mut paused = None;
+}
+
+/// AppleScript 候选缓存：每次轮询都查 Music/Spotify 会起两个 osascript 进程，
+/// 与桥接一样做短 TTL 缓存，避免每帧都付进程开销。
+fn cached_applescript_candidates() -> Vec<NowPlaying> {
+    use std::time::{Duration, Instant as StdInstant};
+    static CACHE: std::sync::Mutex<Option<(StdInstant, Vec<NowPlaying>)>> =
+        std::sync::Mutex::new(None);
+    const TTL: Duration = Duration::from_millis(400);
+    let now = StdInstant::now();
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((at, value)) = &*cache {
+            if now.duration_since(*at) < TTL {
+                return value.clone();
+            }
+        }
+    }
+    let mut found = Vec::new();
     for app in APPS {
-        let Some(media) = osascript(&query_script(app)).and_then(|raw| parse(&raw, app)) else {
-            continue;
-        };
-        if media.playing {
-            return Some(media);
-        }
-        if paused.is_none() {
-            paused = Some(media);
+        if let Some(media) = osascript(&query_script(app)).and_then(|raw| parse(&raw, app)) {
+            found.push(media);
         }
     }
-    paused
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((now, found.clone()));
+    }
+    found
+}
+
+/// 查询当前正在播放的媒体。
+///
+/// macOS 的「正在播放」同一时刻只上报一个应用（谁最后播放谁占坑），如果只取系统
+/// 桥接的结果，浏览器视频会把音乐盖掉。这里同时收集系统桥接和 AppleScript 能读到的
+/// 所有候选，再按 media_rank 取最优：音乐优先于视频、播放中优先于暂停。
+///
+/// 注意：不向系统上报的应用（如 Electron 播放器 Folia）无法被任一来源读到，属能力边界。
+pub(crate) fn query() -> Option<NowPlaying> {
+    let mut candidates: Vec<NowPlaying> = Vec::new();
+    if let Some(snap) = cached_bridge_query() {
+        candidates.push(from_snapshot(snap));
+    }
+    candidates.extend(cached_applescript_candidates());
+    // min_by_key 相等时保留先出现的：系统桥接在 AppleScript 之前入列，
+    // 同一首歌两边都读到时优先用桥接（信息更及时）。
+    candidates.into_iter().min_by_key(|m| media_rank(m))
 }
 
 /// 按播放器名生成控制脚本。source 可能是 `Music` / `Music.app` / `Spotify`。
@@ -320,5 +361,53 @@ mod tests {
     fn spotify_duration_is_converted_to_seconds_in_script() {
         assert!(query_script("Spotify").contains("duration of current track) / 1000"));
         assert!(!query_script("Music").contains("/ 1000"));
+    }
+
+    #[test]
+    fn from_snapshot_marks_bilibili_video_as_video() {
+        // 桥接读到 B站视频时，标题带 _哔哩哔哩_bilibili，应被识别为视频而非音乐。
+        let snap = crate::nowplaying_bridge::Snapshot {
+            playing: true,
+            title: "住在 Linux 里的 AI_哔哩哔哩_bilibili".into(),
+            source: "Chrome".into(),
+            ..Default::default()
+        };
+        let media = from_snapshot(snap);
+        assert_eq!(media.playback_type, MediaKind::Video);
+        assert!(!media.is_music());
+    }
+
+    #[test]
+    fn from_snapshot_keeps_named_song_as_music() {
+        // 有明确歌名和歌手的音乐来源仍应识别为音乐。
+        let snap = crate::nowplaying_bridge::Snapshot {
+            playing: true,
+            title: "稻香".into(),
+            artist: "周杰伦".into(),
+            source: "NeteaseCloudMusic".into(),
+            ..Default::default()
+        };
+        let media = from_snapshot(snap);
+        assert!(media.is_music());
+    }
+
+    #[test]
+    fn media_rank_prefers_music_over_video() {
+        let playing_music = NowPlaying {
+            title: "歌".into(), artist: "歌手".into(), playback_type: MediaKind::Music,
+            playing: true, ..Default::default()
+        };
+        let paused_music = NowPlaying { playing: false, ..playing_music.clone() };
+        let playing_video = NowPlaying {
+            title: "视频".into(), playback_type: MediaKind::Video,
+            playing: true, ..Default::default()
+        };
+        // 播放中的音乐最优，暂停的音乐次之，视频无论是否在播都排在音乐后面。
+        assert_eq!(media_rank(&playing_music), 0);
+        assert_eq!(media_rank(&paused_music), 1);
+        assert_eq!(media_rank(&playing_video), 2);
+        let mut all = vec![playing_video, paused_music, playing_music.clone()];
+        all.sort_by_key(|m| media_rank(m));
+        assert!(all[0].is_music() && all[0].playing, "音乐优先于视频");
     }
 }

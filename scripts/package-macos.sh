@@ -86,6 +86,12 @@ chmod +x "$APP/Contents/MacOS/daozai"
 cp "$NOWPLAYING_DYLIB" "$APP/Contents/Resources/libdaozai_nowplaying.dylib"
 cp LICENSE THIRD_PARTY_NOTICES.txt "$STAGING/"
 
+# ---- 3.5 拖入安装入口 ------------------------------------------------------
+# 在镜像根目录放一个指向 /Applications 的符号链接，挂载后显示为
+# “Applications” 文件夹，用户可把 .app 拖进去完成安装（macOS dmg 常见做法）。
+# 注意：符号链接必须等 staging 内容就绪后再建，hdiutil 会原样保留它。
+ln -s /Applications "$STAGING/Applications"
+
 # ---- 4. ad-hoc 签名 ---------------------------------------------------------
 # 系统自带组件无需 entitlements；--force --deep 覆盖 bundle 内所有文件。
 codesign --force --deep --sign - "$APP"
