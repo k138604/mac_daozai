@@ -1,9 +1,11 @@
 # 岛仔 macOS 版 · 项目总览
 
-> 状态：M0–M3 已完成（外壳、凭据、邮件服务、音乐/系统信息/文件对话框适配）；Windows 专用模块与依赖已清理，M4 签名公证待证书
-> 基线：`main` @ `8f8652d`（v0.6.75）
-> 整理日期：2026-12-08
-> 目标机器：Apple Silicon M4，`aarch64-apple-darwin`
+> 状态：**已完成并发布**（v0.6.76，见 [Releases](https://github.com/k138604/mac_daozai/releases)）。M0–M4 已交付；采用 ad-hoc 签名，未做公证。
+> 基线：`main` @ `8f8652d`（v0.6.75）；macOS 适配成果已合入 `main`。
+> 整理日期：2026-12-08（2026-12-09 更新状态）
+> 目标机器：Apple Silicon M 系列，`aarch64-apple-darwin`
+>
+> 本文档记录当年的移植方案与取舍；当前功能状态以 [功能矩阵](FEATURE_MATRIX.md) 和仓库 README 为准。
 
 ## 1. 这份文档解决什么
 

@@ -1,7 +1,7 @@
 # 岛仔 macOS 版 · 功能矩阵与取舍
 
 > 配套：[项目总览](README.md) · [技术方案](TECHNICAL_PLAN.md) · [不支持清单](UNSUPPORTED.md)
-> 基线：`main` @ `8f8652d`（v0.6.75）；macOS 实现在 `feat/macos-shell-m1` 分支
+> 基线：`main` @ `8f8652d`（v0.6.75）。macOS 适配已完成并合入 `main`，以 v0.6.76 发布；表中标记 ✅ 的项为移植过程中已补上的能力。
 
 ## 标记含义
 
@@ -37,10 +37,10 @@
 
 | 功能 | macOS 首版 | 处理说明 | 主要模块 |
 | --- | --- | --- | --- |
-| 正在播放：标题、歌手、专辑、封面 | **适配** | AppleScript 按 App 轮询；首版 Music.app、Spotify | `smtc.rs` |
-| 播放/暂停/上一首/下一首 | **适配** | AppleScript 控制 | `smtc.rs` |
+| 正在播放：标题、歌手、专辑、封面 | **适配 ✅ 已接入** | 经 Swift 桥接读 MediaRemote，覆盖 Music、Spotify、网易云音乐及上报信息的浏览器标签页；封面随曲目显示 | `macos_media.rs`, `nowplaying_bridge.rs` |
+| 播放/暂停/上一首/下一首 | **适配 ✅ 已接入** | MediaRemote 媒体命令下发 | `tools/macos-nowplaying/lib.swift` |
 | 音量调节 | **降级** | 改为系统输出音量，不再控制单个播放器 | `music_volume.rs`, `system.rs` |
-| 精确进度与拖动 | **不支持** | 无公开全局播放位置接口 | `player_seek.rs`, `netease_playback.rs` |
+| 进度显示与跳转 | **适配 ✅ 已接入** | 用系统播放时间戳补偿静态快照，还原实时进度；支持跳转到指定秒数 | `macos_media.rs`, `smtc.rs` |
 | 网易云 / QQ 音乐 / 酷狗 / 汽水 / 波点私有适配 | **不支持** | 依赖 Windows 会话、进程和日志 | `netease_*`, `kugou_*`, `bodian.rs`, `kuwo.rs` |
 | 展开歌词与收起单行歌词 | **保留** | 歌词搜索、滚动和样式是纯逻辑 | `lyrics.rs`, `lyrics_style.rs` |
 | 按歌曲 ID 精确匹配歌词 | **降级** | 保留通用搜索，歌曲 ID 来源在各播放器私有适配中 | `lyrics.rs` |

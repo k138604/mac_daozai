@@ -1,5 +1,23 @@
 # 更新记录
 
+> **说明**：`v0.6.75` 及更早的条目是上游 Windows 版（`Renly1994/xiaotang-daozai`）的历史更新记录，保留供参考，其中插件集市、微信／QQ 提醒、Windows 安装器、私有播放器适配等内容**不适用于本 macOS 适配版**。
+>
+> 本 macOS 适配版（AI 协助移植）从 `v0.6.76` 起单独发版，变更以 [GitHub Releases](https://github.com/k138604/mac_daozai/releases) 为准。macOS 版的取舍详见[功能矩阵](docs/macos-port/FEATURE_MATRIX.md)与[不支持清单](docs/macos-port/UNSUPPORTED.md)。
+
+## macOS 适配版
+
+### v0.6.76（macOS ARM64 首个正式包）
+
+- 完成 Apple Silicon（M 系列）适配，使用 Rust + egui，不依赖 Electron。
+- 读取 macOS 系统「正在播放」信息：标题、歌手、专辑、封面与进度，支持播放／暂停、切歌与跳转；音乐优先于视频。
+- 修复播放中途启动时进度停在开头的问题（用系统播放时间戳补偿）。
+- 浏览器等应用全屏时岛仔可继续置顶显示；新增「隐藏 Dock 图标」设置。
+- 恢复 WorkBuddy 官网账号登录，不再提示仅支持 Windows。
+- 系统性能页隐藏 macOS 无公开接口的显卡与 CPU 温度／功耗指标。
+- 应用更名为 `mac_daozai`，提供 dmg 安装包（含 Applications 拖装入口）。
+
+## 上游历史（Windows 版）
+
 ## v0.6.75
 
 ### 插件与集市
