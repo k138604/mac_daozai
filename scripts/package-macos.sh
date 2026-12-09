@@ -2,10 +2,10 @@
 #  macOS（Apple Silicon）发布打包：从已编译的 release 二进制生成 .app 与 .dmg。
 #
 #  用法：
-#     cargo build --release --bin daozai --target aarch64-apple-darwin
 #     ./scripts/package-macos.sh
+#  脚本会自行编译 release 主程序与正在播放桥接库，避免打包进旧二进制。
 #
-#  产物：dist/Daozai-v<version>-macos-arm64.dmg
+#  产物：dist/mac_daozai-v<version>-macos-arm64.dmg
 #
 #  说明：
 #   - 不依赖第三方工具，只用系统自带的 sips / iconutil / hdiutil / codesign。
@@ -19,16 +19,19 @@ cd "$PROJECT_ROOT"
 VERSION="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)".*/\1/')"
 TARGET="aarch64-apple-darwin"
 BIN="$PROJECT_ROOT/target/$TARGET/release/daozai"
-APP_NAME="rust_daozai"
+APP_NAME="mac_daozai"
 BUNDLE_ID="com.daozai.daozai"
-DMG_NAME="rust_daozai-v${VERSION}-macos-arm64.dmg"
+DMG_NAME="mac_daozai-v${VERSION}-macos-arm64.dmg"
 DIST="$PROJECT_ROOT/dist"
 STAGING="$DIST/.macos-staging"
 APP="$STAGING/$APP_NAME.app"
 
+# ---- 0. 编译 release 主程序 ------------------------------------------------
+# 必须在这里编译：只重编译桥接库会导致 Rust 侧改动（如封面解析）没进 dmg。
+echo "编译 release 主程序..."
+cargo build --release --bin daozai --target "$TARGET"
 if [[ ! -x "$BIN" ]]; then
-  echo "找不到 release 二进制：$BIN" >&2
-  echo "请先运行：cargo build --release --bin daozai --target $TARGET" >&2
+  echo "release 二进制生成失败：$BIN" >&2
   exit 1
 fi
 
@@ -64,7 +67,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>$APP_NAME</string>
-  <!-- 用户可见名保持「岛仔」，仅 .app 文件名用 rust_daozai -->
+  <!-- 用户可见名保持「岛仔」，仅 .app 文件名用 mac_daozai -->
   <key>CFBundleDisplayName</key><string>岛仔</string>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleVersion</key><string>$VERSION</string>

@@ -476,11 +476,14 @@ impl Settings {
     pub fn avoids_top_bar(&self) -> bool { self.avoid_top_bar && !self.top_bar_on_top }
 
     pub(crate) fn performance_visible_metrics(&self) -> u16 {
-        if self.performance_temperature {
-            self.performance_metrics
+        let metrics = self.performance_metrics;
+        let metrics = if self.performance_temperature {
+            metrics
         } else {
-            self.performance_metrics & !crate::performance::Metric::TEMPERATURE_MASK
-        }
+            metrics & !crate::performance::Metric::TEMPERATURE_MASK
+        };
+        // macOS 无显卡读数：过滤掉配置里遗留的 GPU/显存/温度/功耗位，避免显示空的「—」。
+        metrics & crate::performance::Metric::SUPPORTED_MASK
     }
 
     /// 主窗口（灵动岛）的界面缩放倍率。
@@ -567,7 +570,8 @@ impl Settings {
                 "show_weather" => s.show_weather = v != "0",
                 "show_performance" => s.show_performance = v != "0",
                 "performance_bar" => s.performance_bar = crate::performance::BarStyle::parse(&v),
-                "performance_metrics" => s.performance_metrics = v.parse::<u16>().unwrap_or(s.performance_metrics) & 0x0fff,
+                "performance_metrics" => s.performance_metrics = v.parse::<u16>().unwrap_or(s.performance_metrics)
+                    & 0x0fff & crate::performance::Metric::SUPPORTED_MASK,
                 "performance_temperature" => performance_temperature = Some(v == "1"),
                 "performance_metric_order" => {
                     use crate::performance::Metric;
@@ -582,7 +586,7 @@ impl Settings {
                         })
                         .collect();
                 }
-                "performance_view" => s.performance_view = crate::performance::View::parse(&v),
+                "performance_view" => s.performance_view = crate::performance::View::parse(&v).supported(),
                 "visible_pages" if (6..=11).contains(&v.len()) && v.bytes().all(|b| b==b'0' || b==b'1') => {
                     for (enabled,value) in s.visible_pages.iter_mut().zip(v.bytes()) { *enabled=value==b'1'; }
                     for enabled in s.visible_pages[..9].iter_mut().skip(v.len()){*enabled=v.bytes().any(|b|b==b'1');}
@@ -1232,9 +1236,21 @@ mod tests {
         assert!(!Settings::default().performance_temperature);
         assert!(!disabled_by_default.performance_temperature);
         assert!(legacy.performance_temperature);
-        assert_eq!(legacy.performance_visible_metrics(), selected);
+        // macOS 无显卡读数，显卡温度位被过滤，只剩 CPU 温度位。
+        let expected_visible = if crate::performance::HAS_GPU {
+            selected
+        } else {
+            Metric::Cpu.bit() | Metric::CpuTemp.bit()
+        };
+        assert_eq!(legacy.performance_visible_metrics(), expected_visible);
         assert!(!disabled.performance_temperature);
-        assert_eq!(disabled.performance_metrics, selected);
+        // macOS 保存时过滤掉显卡类位，Windows 原样保留。
+        let expected_saved = if crate::performance::HAS_GPU {
+            selected
+        } else {
+            selected & Metric::SUPPORTED_MASK
+        };
+        assert_eq!(disabled.performance_metrics, expected_saved);
         assert_eq!(disabled.performance_visible_metrics(), Metric::Cpu.bit());
     }
 

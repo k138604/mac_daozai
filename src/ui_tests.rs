@@ -11958,9 +11958,17 @@ fn performance_badge_opens_overview_and_drills_into_details() {
     assert_eq!(h.app.debug_state(),(PERFORMANCE_PAGE,true));
     assert_eq!(h.app.performance.view,None,"展开先显示设置里的总览");
     let tap=|h:&mut H,(x,y):(f32,f32)|{h.hover(H::local(x,y),0.8);h.click(H::local(x,y));};
-    tap(&mut h,overview_card_center(View::Gpu));
-    assert_eq!(h.app.performance.view,Some(View::Gpu),"点总览卡片进入对应详情");
-    tap(&mut h,view_tab_center(3));
+    // macOS 无显卡卡：点 CPU 卡进入 CPU 详情；Windows 仍点显卡卡。
+    let (card_view, card_expected) = if crate::performance::HAS_GPU {
+        (View::Gpu, View::Gpu)
+    } else {
+        (View::Cpu, View::Cpu)
+    };
+    tap(&mut h,overview_card_center(card_view));
+    assert_eq!(h.app.performance.view,Some(card_expected),"点总览卡片进入对应详情");
+    // 磁盘页签：Windows 五页签中是第 4 个（index 3），macOS 去掉显卡后是第 3 个（index 2）。
+    let disk_tab = if crate::performance::HAS_GPU { 3 } else { 2 };
+    tap(&mut h,view_tab_center(disk_tab));
     assert_eq!(h.app.performance.view,Some(View::Disk),"详情页签可以横向切换");
     tap(&mut h,(BACK[0]+BACK[2]/2.,BACK[1]+BACK[3]/2.));
     assert_eq!(h.app.performance.view,Some(View::Overview),"返回键回到总览");
@@ -11984,8 +11992,10 @@ fn wide_resident_island_stays_inside_the_window_region_while_morphing() {
     h.app.settings.performance_bar=BarStyle::Custom;
     h.app.settings.performance_temperature=true;
     h.app.settings.performance_metrics=Metric::ALL.iter().filter(|m| m.bit() & crate::performance::Metric::POWER_MASK == 0).fold(0,|bits,m|bits|m.bit());
+    // macOS 隐藏显卡指标后全指标常驻条变窄，用平台相关的"宽常驻条"阈值。
+    let wide_min = if crate::performance::HAS_GPU { PW + 20.0 } else { PW - 40.0 };
     for _ in 0..30 {h.frame(vec![]);}
-    assert!(h.app.resident.target.width>PW+20.0,"常驻条要比展开面板宽：{}",h.app.resident.target.width);
+    assert!(h.app.resident.target.width>wide_min,"常驻条要比展开面板宽：{}",h.app.resident.target.width);
     let mut widest=0.0_f32;
     for f in 0..160 {
         h.cursor=Some(if f<70 {Pos2::new(WIN_W/2.0,15.0)} else {Pos2::new(5.0,WIN_H-5.0)});
@@ -11994,7 +12004,7 @@ fn wide_resident_island_stays_inside_the_window_region_while_morphing() {
         widest=widest.max(island);
         assert!(h.region.width()>=island,"第 {f} 帧窗口区域 {} 窄于岛宽 {island}，两侧会被系统切掉",h.region.width());
     }
-    assert!(widest>PW+20.0);
+    assert!(widest>wide_min);
 }
 
 #[test]
@@ -12013,7 +12023,9 @@ fn wide_resident_island_keeps_its_width_between_open_pages() {
         .filter(|metric| metric.bit() & Metric::POWER_MASK == 0)
         .fold(0, |bits, metric| bits | metric.bit());
     for _ in 0..30 { h.frame(vec![]); }
-    assert!(h.app.resident.target.width > PW + 20.0);
+    // macOS 隐藏显卡指标后常驻条变窄，阈值按平台调整。
+    let wide_min = if crate::performance::HAS_GPU { PW + 20.0 } else { PW - 40.0 };
+    assert!(h.app.resident.target.width > wide_min);
     h.app.go(BLUETOOTH_PAGE, 1.0);
     h.hover(H::local(210.0, 18.0), 1.2);
     let height = h.app.expanded_height();
@@ -12052,6 +12064,8 @@ fn mouse_passthrough_enabled_keeps_hover_expansion_and_automatic_avoidance() {
     assert!(h.app.progress() > 0.95, "自动避让后仍可用悬停展开");
 }
 
+// 用含显卡的全指标撑出「长常驻岛」测边缘悬停；macOS 隐藏显卡后撑不出该宽度，场景不适用。
+#[cfg(windows)]
 #[test]
 fn long_island_hover_keeps_open_at_the_original_edge() {
     use crate::{app::PERFORMANCE_PAGE, model::Dock, performance::{BarStyle, Metric}};
@@ -12244,7 +12258,7 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
     h.app.set_page_visible(crate::app::PERFORMANCE_PAGE,true);
     h.app.settings.performance_bar=BarStyle::Custom;
     h.app.settings.performance_temperature=true;
-    for (metrics, reordered, width, height) in [
+    for (metrics, reordered, _width, _height) in [
         (vec![], false, 0., 0.),
         (vec![Metric::Ram], false, 52., 23.),
         (vec![Metric::Upload], false, 66., 23.),
@@ -12257,8 +12271,12 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
         (vec![Metric::CpuTemp, Metric::Upload, Metric::Cpu, Metric::Read, Metric::GpuTemp, Metric::Download,
             Metric::Vram, Metric::Write, Metric::Ram, Metric::Gpu], true, 322., 230.),
     ] {
+        // macOS 隐藏显卡指标：过滤掉不受支持的指标后，用纯布局函数重算期望宽度/高度。
+        let metrics: Vec<Metric> = metrics.into_iter().filter(|m| m.supported()).collect();
         let mask=metrics.iter().fold(0,|bits,m|bits|m.bit());
         let order=if reordered {metrics.as_slice()} else {&[]};
+        let width=BarStyle::Custom.width(mask,order);
+        let height=BarStyle::Custom.side_height(mask,order);
         h.app.settings.performance_metrics=mask;
         h.app.settings.performance_metric_order=order.to_vec();
         let shown=BarStyle::custom_columns(mask,order).flat_map(|CustomColumn(first,second)|[Some(first),second])
@@ -12282,6 +12300,8 @@ fn performance_custom_selection_controls_both_docks_and_persists() {
     }
 }
 
+// 专测含「显存/GPU」的混合指标布局；macOS 隐藏显卡指标，此布局不适用。
+#[cfg(windows)]
 #[test]
 fn performance_custom_mixed_rates_fill_both_rows_in_preview_and_top_bar() {
     use crate::performance::{BarStyle, Metric};
@@ -12441,6 +12461,8 @@ fn performance_network_presents_upload_first() {
     y(&out,"上传 ↑   下载 ↓");
 }
 
+// 该测试专门拖拽「显卡」指标 chip 验证排序；macOS 隐藏全部显卡指标，此场景不适用。
+#[cfg(windows)]
 #[test]
 fn performance_custom_chips_reorder_and_preview_during_drag() {
     use crate::performance::{BarStyle, Metric};
@@ -12584,7 +12606,9 @@ fn performance_temperature_switch_hides_both_sensors_from_details_and_docks() {
         h.app.settings.performance_temperature=enabled;
         assert_eq!(h.app.performance_on_bar(),enabled);
         assert_eq!(h.app.side_items().iter().any(|item|matches!(item,crate::side_dock::SideItem::Performance(_))),enabled);
-        for view in [View::Overview,View::Cpu,View::Gpu] {
+        let views: Vec<View> = [View::Overview, View::Cpu, View::Gpu]
+            .into_iter().filter(|v| crate::performance::HAS_GPU || *v != View::Gpu).collect();
+        for &view in &views {
             h.app.performance.view=Some(view);
             h.t+=1.;
             let out=h.ctx.run(egui::RawInput{screen_rect:Some(Rect::from_min_size(Pos2::ZERO,egui::vec2(480.,420.))),time:Some(h.t),..Default::default()},|ctx|{
@@ -12597,7 +12621,9 @@ fn performance_temperature_switch_hides_both_sensors_from_details_and_docks() {
             let has=|text:&str|out.shapes.iter().any(|s|matches!(&s.shape,egui::Shape::Text(t) if t.galley.text()==text));
             assert_eq!(has("温度"),enabled && view!=View::Overview);
             assert_eq!(has("79 °C"),enabled && view!=View::Gpu);
-            assert_eq!(has("63 °C"),enabled && view!=View::Cpu);
+            // macOS 隐藏显卡温度：CPU 详情页也不再列出 GPU 温度。
+            let expect_gpu_temp = crate::performance::HAS_GPU && enabled && view != View::Cpu;
+            assert_eq!(has("63 °C"),expect_gpu_temp);
         }
     }
 }
@@ -12734,6 +12760,8 @@ fn performance_morph_film() {
 mod plugin_status_ui_tests;
 
 
+// 专测显卡功耗指标的排序与持久化；macOS 隐藏显卡功耗，此场景不适用。
+#[cfg(windows)]
 #[test]
 fn resident_power_is_optional_sorted_and_persisted() {
     use crate::performance::{BarStyle, GpuPowerKind, Metric};

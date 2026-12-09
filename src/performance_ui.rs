@@ -7,7 +7,7 @@
 use crate::{
     app::{App, PERFORMANCE_PAGE},
     paint::{alpha, mix, Card, H},
-    performance::{BarStyle, CustomColumn, Metric, Process, Reading, View},
+    performance::{BarStyle, CustomColumn, Metric, Process, Reading, View, HAS_GPU},
     theme::W,
 };
 use eframe::egui::{self, Color32, Pos2};
@@ -69,11 +69,19 @@ const GB: f64 = 1073741824.0;
 /// 颗粒闪烁的刷新间隔：只在展开页可见时按这个节奏重绘，不跑满帧。
 const SHIMMER: Duration = Duration::from_millis(90);
 
+fn tab_count() -> usize {
+    if HAS_GPU { 5 } else { 4 }
+}
 fn tab_w() -> f32 {
-    (RIGHT - LEFT - TAB_GAP * 4.) / 5.
+    (RIGHT - LEFT - TAB_GAP * (tab_count() - 1) as f32) / tab_count() as f32
+}
+/// 总览顶部硬件卡数量：Windows 三张（CPU/显卡/内存），macOS 两张（CPU/内存）。
+fn top_card_count() -> usize {
+    if HAS_GPU { 3 } else { 2 }
 }
 fn top_card(i: usize) -> [f32; 4] {
-    let w = (RIGHT - LEFT - CARD_GAP * 2.) / 3.;
+    let n = top_card_count() as f32;
+    let w = (RIGHT - LEFT - CARD_GAP * (n - 1.)) / n;
     [LEFT + i as f32 * (w + CARD_GAP), TOP_Y, w, TOP_H]
 }
 fn io_card(i: usize) -> [f32; 4] {
@@ -85,7 +93,7 @@ fn overview_card(view: View) -> [f32; 4] {
     match view {
         View::Cpu | View::Overview => top_card(0),
         View::Gpu => top_card(1),
-        View::Memory => top_card(2),
+        View::Memory => top_card(if HAS_GPU { 2 } else { 1 }),
         View::Disk => io_card(0),
         View::Network => io_card(1),
     }
@@ -561,8 +569,9 @@ impl App {
             && (self.settings.performance_bar != BarStyle::Custom || self.live_performance_metrics() != 0)
     }
     /// 岛内当前显示的页面：先看岛内的临时选择，没有就用设置里的。
+    /// macOS 无显卡读数，配置里残留的显卡页回退到总览。
     fn performance_view(&self) -> View {
-        self.performance.view.unwrap_or(self.settings.performance_view)
+        self.performance.view.unwrap_or(self.settings.performance_view).supported()
     }
 
     /// 当前详情页的程序列表还能往下滚几行；不是 CPU、内存详情或列表不满一屏时为 0。
@@ -949,32 +958,37 @@ impl App {
             (None, Some(mhz)) => format!("{:.2} GHz", mhz / 1000.),
             (None, None) => String::new(),
         };
-        let subs = [
-            cpu_sub,
-            gpu_temp.map(|v| format!("{v:.0} °C")).unwrap_or_else(|| r.gpu_name.replace("(R)", "").replace("Intel ", "").replace("NVIDIA ", "").replace("AMD ", "")),
-            capacity(r.memory),
-        ];
+        let gpu_sub = gpu_temp.map(|v| format!("{v:.0} °C")).unwrap_or_else(|| r.gpu_name.replace("(R)", "").replace("Intel ", "").replace("NVIDIA ", "").replace("AMD ", ""));
         let (parts, _) = memory_parts(r);
         let (used, total) = r.memory.unwrap_or((0, 0));
         // 核显几乎没有专用显存（几十到一两百 MB），这时总览改看共享显存。
         let integrated = r.shared_memory.is_some() && r.video_memory.is_none_or(|(_, total)| total < 512 * 1048576);
         let vram = if integrated { r.shared_memory } else { r.video_memory };
-        let rows = [
-            (crate::tr!("逻辑处理器", "Logical CPUs"), if r.cores.is_empty() { "—".to_string() } else { r.cores.len().to_string() }),
-            (if integrated { crate::tr!("共享显存", "Shared GPU memory") } else { crate::tr!("专用显存", "Dedicated GPU memory") }, capacity(vram)),
-            (crate::tr!("可用", "Available"), r.memory.map_or_else(|| "—".into(), |_| bytes(total.saturating_sub(used)))),
-        ];
-        for (i, view) in [View::Cpu, View::Gpu, View::Memory].into_iter().enumerate() {
+        // macOS 无显卡读数：只显示 CPU、内存两张卡；Windows 保持 CPU、显卡、内存三张。
+        let top_views: &[View] = if HAS_GPU { &[View::Cpu, View::Gpu, View::Memory] } else { &[View::Cpu, View::Memory] };
+        for (i, &view) in top_views.iter().enumerate() {
             let [x, y, w, _] = top_card(i);
-            let color = COLORS[i];
-            let value = metric(r, i);
+            // idx 是把 view 映射回 metric()/subs/rows 的原始数据源下标，保证读数与动画 id 稳定。
+            let idx = match view { View::Cpu => 0, View::Gpu => 1, _ => 2 };
+            let color = match view { View::Cpu => CPU_COLOR, View::Gpu => GPU, _ => RAM };
+            let value = metric(r, idx);
+            let sub = match view {
+                View::Cpu => cpu_sub.as_str(),
+                View::Gpu => gpu_sub.as_str(),
+                _ => "", // 内存副标题用容量，下面单独绘制
+            };
+            let (label, amount) = match view {
+                View::Cpu => (crate::tr!("逻辑处理器", "Logical CPUs"), if r.cores.is_empty() { "—".to_string() } else { r.cores.len().to_string() }),
+                View::Gpu => (if integrated { crate::tr!("共享显存", "Shared GPU memory") } else { crate::tr!("专用显存", "Dedicated GPU memory") }, capacity(vram)),
+                _ => (crate::tr!("可用", "Available"), r.memory.map_or_else(|| "—".into(), |_| bytes(total.saturating_sub(used)))),
+            };
             let hover = self.overview_card_frame(c, overview_card(view), view, view.key(), color);
             c.circle(x + 12., y + 15., 2.4, color);
             c.centered_text(x + 19., y + 15., view.label(), 10., W::Regular, mix(MUTED, INK, hover), H::Left);
-            if let Some(p) = self.peak(|s| metric(s, i), 60.) {
+            if let Some(p) = self.peak(|s| metric(s, idx), 60.) {
                 c.centered_text(x + w - 10., y + 15., &crate::tr!("峰值 {p:.0}%", "Peak {p:.0}%";), 8.5, W::Regular, FAINT, H::Right);
             }
-            let shown = value.map(|v| if c.live { ctx.animate_value_with_time(egui::Id::new(("performance-top", i)), v, 0.45) } else { v });
+            let shown = value.map(|v| if c.live { ctx.animate_value_with_time(egui::Id::new(("performance-top", idx)), v, 0.45) } else { v });
             match shown {
                 Some(v) => {
                     let nw = c.text(x + 11., y + 54., &format!("{v:.0}"), 26., W::Bold, INK, H::Left);
@@ -984,19 +998,19 @@ impl App {
                     c.text(x + 11., y + 54., "—", 26., W::Bold, FAINT, H::Left);
                 }
             }
-            let sub_color = temperature_color([cpu_temp, gpu_temp, None][i]);
+            let sub_color = temperature_color([cpu_temp, gpu_temp, None][idx]);
             let sub_color = if sub_color == INK { MUTED } else { sub_color };
-            let sub_w = w - if i == 0 { 43. } else { 50. };
-            c.text(x + 11., y + 69., &c.fit(&subs[i], 9.5, W::Regular, sub_w), 9.5, W::Regular, sub_color, H::Left);
-            self.plot(c, |s| metric(s, i), [x + 10., y + 74., w - 50., 16.], 60., 100., color, 1.1, 0.22, false, true);
-            tank(c, [x + w - 29., y + 25., 19., 65.], shown, color, t, 3 + i as u32 * 131);
-            let (label, amount) = &rows[i];
+            let sub_w = w - if idx == 0 { 43. } else { 50. };
+            let sub_text = if view == View::Memory { capacity(r.memory) } else { sub.to_string() };
+            c.text(x + 11., y + 69., &c.fit(&sub_text, 9.5, W::Regular, sub_w), 9.5, W::Regular, sub_color, H::Left);
+            self.plot(c, |s| metric(s, idx), [x + 10., y + 74., w - 50., 16.], 60., 100., color, 1.1, 0.22, false, true);
+            tank(c, [x + w - 29., y + 25., 19., 65.], shown, color, t, 3 + idx as u32 * 131);
             c.text(x + 11., y + 104., label, 8.5, W::Regular, MUTED, H::Left);
-            c.text(x + w - 10., y + 104., &c.fit(amount, 8.5, W::Bold, w - 60.), 8.5, W::Bold, INK, H::Right);
+            c.text(x + w - 10., y + 104., &c.fit(&amount, 8.5, W::Bold, w - 60.), 8.5, W::Bold, INK, H::Right);
             let strip = [x + 10., y + 109., w - 20., 16.];
-            match i {
-                0 => self.core_bars(c, strip, 16, Some(t)),
-                1 => glass_bar(c, strip, &[(share(vram).unwrap_or(0.), color)], None, r.gpu.unwrap_or(0.) / 100., t, 5, "overview-vram"),
+            match view {
+                View::Cpu => self.core_bars(c, strip, 16, Some(t)),
+                View::Gpu => glass_bar(c, strip, &[(share(vram).unwrap_or(0.), color)], None, r.gpu.unwrap_or(0.) / 100., t, 5, "overview-vram"),
                 _ => {
                     let whole = total.max(1) as f32;
                     glass_bar(c, strip, &parts.map(|(_, n, col)| (n as f32 / whole, col)), None, r.ram().unwrap_or(0.) / 100., t, 17, "overview-memory");
@@ -1130,7 +1144,8 @@ impl App {
     /// 页签条：五个页签，每个带名称、读数和一分钟迷你曲线；选中底板随页签滑动。
     fn performance_tabs(&mut self, c: &Card, view: View) -> f32 {
         let ctx = c.ui.ctx().clone();
-        let current = View::DETAILS.iter().position(|v| *v == view).unwrap_or(0);
+        let tabs: Vec<View> = View::supported_details().collect();
+        let current = tabs.iter().position(|v| *v == view).unwrap_or(0);
         let slide = ctx.animate_value_with_time(egui::Id::new("performance-tab-slide"), current as f32, 0.22);
         let r = self.performance.latest.clone();
         let w = tab_w();
@@ -1140,7 +1155,7 @@ impl App {
         c.stroke(sx + 0.5, TAB_Y + 0.5, w - 1., TAB_H - 1., 8.5, 1., alpha(accent, 0.5));
         // 选中页签只在自己底边亮一道线，不往下面的大环上漏光。
         c.seg((sx + 12., TAB_Y + TAB_H - 1.), (sx + w - 12., TAB_Y + TAB_H - 1.), 1.2, alpha(accent, 0.7));
-        for (i, tab) in View::DETAILS.into_iter().enumerate() {
+        for (i, tab) in tabs.into_iter().enumerate() {
             let x = LEFT + i as f32 * (w + TAB_GAP);
             let color = view_color(tab);
             let response = c.hit(x, TAB_Y, w, TAB_H, ("performance-view", i));
@@ -1525,7 +1540,10 @@ impl App {
     fn performance_metric_settings(&mut self, ui: &mut egui::Ui) -> Vec<Metric> {
         const GAP: f32 = 6.;
         const CHIP_HEIGHT: f32 = 28.;
-        let mut order: Vec<_> = Metric::ordered(&self.settings.performance_metric_order).collect();
+        // macOS 无显卡读数：设置里不展示显卡类指标chip，避免勾选后出现空的「—」。
+        let mut order: Vec<_> = Metric::ordered(&self.settings.performance_metric_order)
+            .filter(|m| m.supported())
+            .collect();
         let width = ui.available_width();
         let columns = (((width + GAP) / (84. + GAP)) as usize).clamp(1, 5);
         let rows = order.len().div_ceil(columns);
@@ -1599,13 +1617,14 @@ impl App {
         } else {
             crate::tr!("拖动调整顺序，预览显示已勾选的指标。", "Drag to reorder. The preview shows the selected metrics.")
         };
+        let defaults: Vec<Metric> = Metric::ALL.into_iter().filter(|m| m.supported()).collect();
         let row = egui::vec2(ui.available_width(), ui.spacing().interact_size.y);
         ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            let reordered = order.as_slice() != Metric::ALL.as_slice();
+            let reordered = order.as_slice() != defaults.as_slice();
             if ui.add_enabled(reordered, egui::Button::new(crate::tr!("恢复默认顺序", "Restore default order")).small()).clicked() {
                 self.settings.performance_metric_order.clear();
                 order.clear();
-                order.extend(Metric::ALL);
+                order.extend(defaults.iter().copied());
                 ctx.request_repaint();
                 ctx.request_repaint_of(egui::ViewportId::ROOT);
             }
@@ -1689,7 +1708,8 @@ impl App {
         settings_label(ui, crate::tr!("展开页", "Expanded page"));
         settings_card(ui, |ui| {
             let item_width = if crate::locale::is_english() { 56. } else { 44. };
-            settings_segmented(ui, &mut self.settings.performance_view, &View::ALL.map(|v| (v, v.label())), item_width);
+            let views: Vec<(View, &str)> = View::supported_all().map(|v| (v, v.label())).collect();
+            settings_segmented(ui, &mut self.settings.performance_view, &views, item_width);
             crate::extras::settings_hint(ui, crate::tr!("展开时先显示的页面。总览里点卡片进入详情，标题旁的返回键回到总览；移开鼠标收起后再展开，仍停在刚才的页面，点常驻指标或切到其它页面后从这里开始。硬件未提供的读数显示为 —。", "Choose the page to open first. Click a card for details and the back button to return to Overview. Reopening after moving the pointer away keeps the last view. Missing hardware readings appear as —."));
             crate::extras::settings_hint(ui, crate::tr!("程序排行和分区容量只在展开页打开时统计，收起后停止。", "App rankings and volume capacities update while the expanded page is open."));
         });

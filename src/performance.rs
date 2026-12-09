@@ -5,6 +5,11 @@ use std::time::{Duration, Instant};
 
 mod macos;
 
+/// 当前平台是否提供显卡读数。macOS 采样器只走公开 API，读不到 GPU 占用/显存/温度，
+/// 相关字段恒为 None；界面据此隐藏全部显卡指标与页面，避免显示一排无意义的「—」。
+/// Windows 恒为 true，保持原有显卡展示。
+pub(crate) const HAS_GPU: bool = cfg!(not(target_os = "macos"));
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Metric {
     Cpu, Gpu, Ram, Vram, GpuTemp, Download, Upload, Read, Write, CpuTemp, CpuPower, GpuPower,
@@ -30,6 +35,21 @@ impl Metric {
     pub(crate) const POWER_MASK: u16 = Self::CpuPower.bit() | Self::GpuPower.bit();
     pub(crate) const TEMPERATURE_MASK: u16 = Self::CpuTemp.bit() | Self::GpuTemp.bit();
     pub(crate) const fn bit(self) -> u16 { 1 << self as u16 }
+    /// 该指标在当前平台是否有意义。macOS 隐藏 GPU/显存/显卡温度/显卡功耗。
+    pub(crate) const fn supported(self) -> bool {
+        HAS_GPU || !matches!(self, Self::Gpu | Self::Vram | Self::GpuTemp | Self::GpuPower)
+    }
+    /// 当前平台支持的指标掩码，用于过滤掉配置里遗留的显卡位。
+    pub(crate) const SUPPORTED_MASK: u16 = {
+        let mut mask = 0u16;
+        let mut i = 0;
+        while i < Self::ALL.len() {
+            let m = Self::ALL[i];
+            if m.supported() { mask |= m.bit(); }
+            i += 1;
+        }
+        mask
+    };
     pub(crate) fn ordered(order: &[Self]) -> impl Iterator<Item = Self> + '_ {
         order.iter().copied().chain(Self::ALL.into_iter().filter(move |m| !order.contains(m)))
     }
@@ -135,7 +155,11 @@ impl BarStyle {
     /// 设置里样式卡片上的一句话概括。
     pub(crate) fn summary(self) -> &'static str {
         match self {
-            Self::Gauges => crate::tr!("CPU、显卡、内存", "CPU, GPU, and RAM"),
+            Self::Gauges => if HAS_GPU {
+                crate::tr!("CPU、显卡、内存", "CPU, GPU, and RAM")
+            } else {
+                crate::tr!("CPU、内存", "CPU and RAM")
+            },
             Self::Pulse => crate::tr!("占用率与负载曲线", "Usage and load history"),
             Self::Network => crate::tr!("上传与下载速度", "Upload and download"),
             Self::Dashboard => crate::tr!("负载、网速与磁盘", "CPU, network, and disk"),
@@ -162,6 +186,18 @@ impl View {
     pub(crate) const ALL: [Self; 6] = [Self::Overview, Self::Cpu, Self::Gpu, Self::Memory, Self::Disk, Self::Network];
     /// 详情页（页签条里的五项）。
     pub(crate) const DETAILS: [Self; 5] = [Self::Cpu, Self::Gpu, Self::Memory, Self::Disk, Self::Network];
+    /// 当前平台可显示的详情视图。macOS 无显卡读数时去掉显卡页。
+    pub(crate) fn supported_details() -> impl Iterator<Item = Self> {
+        Self::DETAILS.into_iter().filter(|v| HAS_GPU || *v != Self::Gpu)
+    }
+    /// 当前平台可显示的全部视图（设置页默认展开页选择）。
+    pub(crate) fn supported_all() -> impl Iterator<Item = Self> {
+        Self::ALL.into_iter().filter(|v| HAS_GPU || *v != Self::Gpu)
+    }
+    /// 配置里遗留的显卡视图在 macOS 上回退到总览。
+    pub(crate) fn supported(self) -> Self {
+        if !HAS_GPU && self == Self::Gpu { Self::Overview } else { self }
+    }
     pub(crate) fn key(self) -> &'static str {
         match self {
             Self::Overview => "overview",
@@ -292,7 +328,8 @@ pub(crate) enum GpuPowerKind { Board, Package, Core }
 impl Reading {
     pub(crate) fn available_resident_metrics(&self, mut mask: u16) -> u16 {
         if self.gpu_watts.is_none() { mask &= !Metric::GpuPower.bit(); }
-        mask
+        // macOS 采样器不提供任何显卡读数，隐藏全部显卡类指标。
+        mask & Metric::SUPPORTED_MASK
     }
 }
 
@@ -446,10 +483,16 @@ fn resident_power_metrics_keep_cpu_slot_and_hide_absent_gpu() {
     assert_eq!(Reading::default().available_resident_metrics(mask), Metric::Cpu.bit() | Metric::CpuPower.bit());
     let reading = Reading { gpu_watts: Some(60.), ..Default::default() };
     let shown = reading.available_resident_metrics(mask);
-    assert_eq!(shown, mask);
-    assert_eq!(BarStyle::custom_columns(shown, &order).map(|c| c.0).collect::<Vec<_>>(),
-        [Metric::GpuPower, Metric::CpuPower, Metric::Cpu]);
-    assert_eq!(BarStyle::Custom.side_height(shown, &order), 69.);
+    // macOS 无显卡读数，即使采样带 gpu_watts 也一律隐藏显卡功耗位。
+    let expected = if HAS_GPU { mask } else { Metric::Cpu.bit() | Metric::CpuPower.bit() };
+    assert_eq!(shown, expected);
+    let expected_order: Vec<Metric> = if HAS_GPU {
+        vec![Metric::GpuPower, Metric::CpuPower, Metric::Cpu]
+    } else {
+        vec![Metric::CpuPower, Metric::Cpu]
+    };
+    assert_eq!(BarStyle::custom_columns(shown, &order).map(|c| c.0).collect::<Vec<_>>(), expected_order);
+    assert_eq!(BarStyle::Custom.side_height(shown, &order), if HAS_GPU { 69. } else { 46. });
 }
 
 #[test]
