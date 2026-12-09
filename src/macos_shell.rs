@@ -23,8 +23,8 @@ use fs2::FileExt;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSMainMenuWindowLevel, NSScreenSaverWindowLevel, NSEvent, NSScreen, NSView,
-    NSWindow, NSWindowCollectionBehavior,
+    NSApplication, NSApplicationActivationPolicy, NSMainMenuWindowLevel, NSScreenSaverWindowLevel,
+    NSEvent, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -211,6 +211,8 @@ pub struct MacShell {
     placed_key: Option<(Dock, bool, f32, f32, f32, i32, i32, f64)>,
     /// 当前窗口是否处于「全屏置顶」层级，避免每帧重复 setLevel。
     fullscreen_level: Option<bool>,
+    /// 当前是否已切换到 accessory 策略（隐藏 Dock 图标），避免每帧重复 setActivationPolicy。
+    dock_hidden: Option<bool>,
     /// 当前是否允许窗口接收鼠标事件。
     ignores_mouse: bool,
 }
@@ -233,6 +235,7 @@ impl MacShell {
             fake_safe_top,
             placed_key: None,
             fullscreen_level: None,
+            dock_hidden: None,
             ignores_mouse: false,
         }
     }
@@ -267,11 +270,17 @@ impl MacShell {
         // 默认窗口只属于创建时的桌面/Space，切到其他桌面（或全屏 App）就看不到岛仔。
         // CanJoinAllSpaces 让窗口在所有桌面可见；IgnoresCycle 防止 Cmd+Tab 列举它；
         // FullScreenAuxiliary 让它在全屏 Space 上层继续显示。
+        // macOS 15 (Sequoia) 起，winit 这类代码创建的窗口仅靠旧的 FullScreenAuxiliary
+        // 会在其他 App 进入全屏 Space 时被系统隐藏。Apple 为「浮窗/系统覆盖层」新增了
+        // CanJoinAllApplications，允许窗口加入其它 App 的全屏 Space。它与 Auxiliary、
+        // Primary 互斥，所以这里只选它一个。是否真正盖在全屏窗口之上由层级决定：
+        // 加入 Space 但不抬高层级 = 全屏时藏在后面（对应开关关闭）。
         window.setCollectionBehavior(
             NSWindowCollectionBehavior::CanJoinAllSpaces
                 | NSWindowCollectionBehavior::Stationary
                 | NSWindowCollectionBehavior::IgnoresCycle
-                | NSWindowCollectionBehavior::FullScreenAuxiliary,
+                | NSWindowCollectionBehavior::FullScreenAuxiliary
+                | NSWindowCollectionBehavior::CanJoinAllApplications,
         );
 
         // 命令行二进制没有 Info.plist，显式激活一次窗口才会真正上屏。
@@ -374,6 +383,44 @@ impl MacShell {
         self.fullscreen_level = Some(show_on_fullscreen);
     }
 
+    /// 按「隐藏 Dock 图标」开关切换 NSApplication 的激活策略。
+    ///
+    /// `accessory`（LSUIElement）让 App 不出现在 Dock 和 Cmd+Tab，只保留菜单栏图标；
+    /// 同时这是 macOS 15+ 上让窗口稳定浮在浏览器全屏窗口之上的关键——普通 regular
+    /// App 的全屏 Space 会隐藏第三方窗口，accessory App 的窗口则被保留。
+    /// 只在状态变化时调用，避免每帧触发 AppKit 重排。
+    fn apply_dock_policy(&mut self, hide_dock: bool) {
+        if self.dock_hidden == Some(hide_dock) {
+            return;
+        }
+        let Some(mtm) = self.mtm else {
+            return;
+        };
+        let app = NSApplication::sharedApplication(mtm);
+        let policy = if hide_dock {
+            NSApplicationActivationPolicy::Accessory
+        } else {
+            NSApplicationActivationPolicy::Regular
+        };
+        // 已经是目标策略时只更新缓存，不重复调用 AppKit（setActivationPolicy 对
+        // 相同策略也可能返回 false，避免误报警告与每帧的窗口重排）。
+        if app.activationPolicy() == policy {
+            self.dock_hidden = Some(hide_dock);
+            return;
+        }
+        let ok = app.setActivationPolicy(policy);
+        if ok {
+            self.dock_hidden = Some(hide_dock);
+            // 策略切换后窗口可能被移到后面，重新激活一次保证岛仔仍在最上层。
+            if let Some(window) = self.window.as_ref() {
+                window.makeKeyAndOrderFront(None);
+            }
+            app.activate();
+        } else {
+            eprintln!("WARN: 无法切换 Dock 显示策略（hide={hide_dock}）");
+        }
+    }
+
     /// 顶部按刘海安全区避让，底部按 visibleFrame 避开 Dock。
     pub fn place(
         &mut self,
@@ -385,10 +432,12 @@ impl MacShell {
         scale: f32,
         offset: f32,
         show_on_fullscreen: bool,
+        hide_dock: bool,
     ) -> bool {
-        // 层级切换独立于定位缓存：即使位置参数没变，改开关也要立即生效。
+        // 层级与激活策略切换独立于定位缓存：即使位置参数没变，改开关也要立即生效。
         // 必须在下面借用 self.window 之前调用，避免借用冲突。
         self.apply_fullscreen_level(show_on_fullscreen);
+        self.apply_dock_policy(hide_dock);
         let (Some(window), Some(mtm)) = (self.window.as_ref(), self.mtm) else {
             return false;
         };

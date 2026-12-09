@@ -39,18 +39,38 @@ struct Auth{
     #[serde(default)] uid:String,
 }
 
-fn session_path(id:&str)->Result<std::path::PathBuf,String>{
+/// 系统凭据管理器里的服务名。与其它额度账号一样把登录会话交给
+/// keyring（macOS 钥匙串 / Windows 凭据管理器），避免依赖已删除的 DPAPI 文件加密。
+const CREDENTIAL_SERVICE:&str="Daozai.WorkBuddy";
+fn valid_slot(id:&str)->Result<(),String>{
     if id.len()!=64 || !id.bytes().all(|c|c.is_ascii_hexdigit()){return Err("WorkBuddy 账号标识无效".into());}
+    Ok(())
+}
+fn session_path(id:&str)->Result<std::path::PathBuf,String>{
+    valid_slot(id)?;
     Ok(crate::model::config_dir().join("credentials").join(format!("workbuddy-{id}.bin")))
 }
 fn save_session(id:&str,session:&Session)->Result<(),String>{
-    let path=session_path(id)?;
-    let bytes=serde_json::to_vec(session).map_err(|_|"登录会话无效")?;
-    let encrypted=super::gemini::protect(&bytes,true)?;
-    std::fs::create_dir_all(path.parent().unwrap()).and_then(|_|crate::model::atomic_write(&path,&encrypted)).map_err(|_|"无法保存 WorkBuddy 登录会话".into())
+    valid_slot(id)?;
+    let json=serde_json::to_string(session).map_err(|_|"登录会话无效")?;
+    crate::platform_credentials::write(CREDENTIAL_SERVICE,id,&json)
+        .map_err(|_|"无法安全保存 WorkBuddy 登录会话，请检查系统凭据管理器".into())
+}
+/// 读取已保存的会话：优先系统凭据管理器；兼容旧版 Windows DPAPI 文件（解密可能不可用）。
+fn load_session(id:&str)->Result<Session,String>{
+    valid_slot(id)?;
+    if let Ok(json)=crate::platform_credentials::read(CREDENTIAL_SERVICE,id){
+        return serde_json::from_str(&json).map_err(|_|"保存的 WorkBuddy 会话无效，请重新连接".into());
+    }
+    let bytes=std::fs::read(session_path(id)?).map_err(|_|"未找到 WorkBuddy 登录会话".to_string())?;
+    let raw=super::gemini::protect(&bytes,false)?;
+    serde_json::from_slice(&raw).map_err(|_|"保存的 WorkBuddy 会话无效，请重新连接".into())
 }
 pub fn forget(account:&Account){
-    if let Some(path)=account.slot.as_deref().and_then(|id|session_path(id).ok()){let _=std::fs::remove_file(path);}
+    if let Some(id)=account.slot.as_deref(){
+        crate::platform_credentials::remove(CREDENTIAL_SERVICE,id);
+        if let Ok(path)=session_path(id){let _=std::fs::remove_file(path);}
+    }
 }
 const SUMMARY:&str="/billing/meter/get-user-resource-summary";
 enum Failure { Transport, Expired, Message(String) }
@@ -147,37 +167,33 @@ fn refresh_auth(agent:&ureq::Agent,session:&Session)->Result<Auth,Failure>{
 pub fn fetch(agent:&ureq::Agent,account:&Account)->Result<Snapshot,(String,u64)>{
     let id=account.slot.as_deref().ok_or(("请连接 WorkBuddy 浏览器账号".into(),0))?;
     if let Ok((_,snapshot))=local_snapshot(agent,Some(id)){return Ok(snapshot);}
-    let path=session_path(id).map_err(|e|(e,0))?;
-    match std::fs::read(&path){
-        Ok(bytes)=>{
-            let raw=super::gemini::protect(&bytes,false).map_err(|e|(e,30))?;
-            let mut session:Session=serde_json::from_slice(&raw).map_err(|_|("保存的 WorkBuddy 会话无效，请重新连接".into(),0))?;
-            match query(agent,&session,id){
-                Ok(snapshot)=>return Ok(snapshot),
-                Err(Failure::Expired)=>{
-                    if session.auth.as_ref().is_some_and(|a|!a.refresh_token.is_empty()){
-                        match refresh_auth(agent,&session){
-                            Ok(next)=>{
-                                session.auth=Some(next);
-                                // 刷新令牌可能轮换，先保存，再查询积分，避免网络中断丢失新令牌。
-                                if std::fs::read(&path).ok().as_deref()==Some(bytes.as_slice()){
-                                    save_session(id,&session).map_err(|e|(e,30))?;
-                                }
-                                return query(agent,&session,id).map_err(|e|(e.message(),30));
-                            },
-                            Err(Failure::Expired)=>{},
-                            Err(e)=>return Err((e.message(),30)),
-                        }
-                    }
-                },
-                Err(e)=>return Err((e.message(),30))
+    let mut session=match load_session(id){
+        Ok(session)=>session,
+        Err(_)=>return Err(("WorkBuddy 登录已过期或尚未连接，请点击重新连接".into(),60)),
+    };
+    match query(agent,&session,id){
+        Ok(snapshot)=>return Ok(snapshot),
+        Err(Failure::Expired)=>{
+            if session.auth.as_ref().is_some_and(|a|!a.refresh_token.is_empty()){
+                match refresh_auth(agent,&session){
+                    Ok(next)=>{
+                        session.auth=Some(next);
+                        // 刷新令牌可能轮换，先保存，再查询积分，避免网络中断丢失新令牌。
+                        save_session(id,&session).map_err(|e|(e,30))?;
+                        return query(agent,&session,id).map_err(|e|(e.message(),30));
+                    },
+                    Err(Failure::Expired)=>{},
+                    Err(e)=>return Err((e.message(),30)),
+                }
             }
         },
-        Err(e) if e.kind()==std::io::ErrorKind::NotFound=>{},
-        Err(_)=>return Err(("无法读取已保存的 WorkBuddy 会话".into(),30))
+        Err(e)=>return Err((e.message(),30))
     }
     Err(("WorkBuddy 登录已过期或尚未连接，请点击重新连接".into(),60))
 }
+
+#[path="workbuddy_login.rs"]
+mod login;
 
 pub struct Connected {pub slot:String,pub label:String,pub snapshot:Snapshot}
 pub struct Connect {rx:mpsc::Receiver<Result<Connected,String>>,cancel:std::sync::Arc<std::sync::atomic::AtomicBool>}
@@ -188,8 +204,14 @@ impl Connect {
         let cancel=std::sync::Arc::new(std::sync::atomic::AtomicBool::new(false));
         let worker_cancel=cancel.clone();
         std::thread::spawn(move||{let result=(||{
+            // 优先自动识别本机已登录的客户端（Windows CodeBuddy 扩展缓存）；
+            // 找不到时走官网授权：打开默认浏览器登录，再轮询授权结果。
+            // macOS 与 Windows 共用这条官网授权链路。
             let local=local_snapshot(&super::http_agent(),expected.as_deref());
-            let (slot,snapshot):(String,Snapshot)=return Err("WorkBuddy 登录暂仅支持 Windows".into());
+            let (slot,snapshot)=match local{
+                Ok(result)=>result,
+                Err(_)=>login::connect(expected.as_deref(),worker_cancel)?,
+            };
             Ok(Connected{slot,label:if alias.trim().is_empty(){"WorkBuddy".into()}else{alias.trim().into()},snapshot})
         })();let _=tx.send(result);});Self{rx,cancel}
     }
@@ -203,15 +225,14 @@ impl Connect {
         assert!(session.auth.is_none());
         assert_eq!(session.cookie,"session=test");
     }
-    // 官网登录依赖 Windows 专属的浏览器登录模块，macOS 测试构建里跳过。
+    // 官网登录需真实浏览器交互，仅手动验证；macOS 与 Windows 共用登录链路。
     #[test]
     #[ignore="手动验证官网登录续期并保存新会话"]
     fn workbuddy_refresh_saved_login(){
         let config=super::super::Config::load();
         let a=config.accounts.iter().find(|a|a.enabled&&a.provider==super::super::Provider::WorkBuddy).unwrap();
         let id=a.slot.as_deref().unwrap();
-        let bytes=std::fs::read(session_path(id).unwrap()).unwrap();
-        let mut session:Session=serde_json::from_slice(&super::super::gemini::protect(&bytes,false).unwrap()).unwrap();
+        let mut session=load_session(id).unwrap();
         let agent=super::super::http_agent();
         session.auth=Some(refresh_auth(&agent,&session).map_err(Failure::message).unwrap());
         save_session(id,&session).unwrap();
@@ -223,8 +244,7 @@ impl Connect {
         let config=super::super::Config::load();
         let a=config.accounts.iter().find(|a|a.enabled&&a.provider==super::super::Provider::WorkBuddy).unwrap();
         let id=a.slot.as_deref().unwrap();
-        let bytes=std::fs::read(session_path(id).unwrap()).unwrap();
-        let s:Session=serde_json::from_slice(&super::super::gemini::protect(&bytes,false).unwrap()).unwrap();
+        let s=load_session(id).unwrap();
         let snapshot=query(&super::super::http_agent(),&s,id).map_err(Failure::message).unwrap();
         assert!(snapshot.credits.is_some());
     }

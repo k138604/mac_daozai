@@ -2653,6 +2653,11 @@ impl App {
                             setting_row(ui,crate::tr!("全屏时显示岛仔", "Show on Full Screen"),crate::tr!("浏览器或 App 全屏时，岛仔仍显示在最上层；关闭则全屏时隐藏", "Keep Daozai above full-screen apps such as browsers. Turn off to hide it."),&mut self.settings.show_on_fullscreen);
                             #[cfg(not(target_os = "macos"))]
                             setting_row(ui,crate::tr!("全屏时隐藏", "Hide in Full Screen"),crate::tr!("全屏隐藏岛仔，健康提醒静默保留", "Hide Daozai during full-screen activity. Health alerts stay quiet."),&mut self.settings.hide_fullscreen);
+                            #[cfg(target_os = "macos")]
+                            {
+                                ui.separator();
+                                setting_row(ui,crate::tr!("隐藏 Dock 图标", "Hide Dock Icon"),crate::tr!("运行时不在 Dock 显示图标，只保留菜单栏图标；也有助于全屏时显示岛仔", "Hide the Dock icon while running and keep only the menu bar icon. Also helps keep Daozai visible in full screen."),&mut self.settings.hide_dock_icon);
+                            }
                             ui.separator();
                             setting_row(ui,crate::tr!("游戏全屏防误触", "Full-Screen Game Protection"),crate::tr!("识别到同屏全屏游戏时收起岛仔，鼠标经过也不会展开", "Keep Daozai closed while a full-screen game is active on this display."),&mut self.settings.fullscreen_game_guard);
                             ui.separator();

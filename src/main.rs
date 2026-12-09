@@ -855,6 +855,7 @@ impl eframe::App for Shell {
             eframe::root_viewport_scale(),
             self.app.placement_offset(),
             self.app.settings.show_on_fullscreen,
+            self.app.settings.hide_dock_icon,
         ) && !self.placed {
             self.placed=true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));
