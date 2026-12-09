@@ -80,6 +80,8 @@ pub mod paint;
 pub mod shape;
 mod fluid;
 pub mod smtc;
+#[cfg(target_os = "macos")]
+mod nowplaying_bridge;
 pub mod macos_media;
 pub mod macos_dialog;
 pub mod music_volume;

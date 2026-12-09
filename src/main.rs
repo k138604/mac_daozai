@@ -854,6 +854,7 @@ impl eframe::App for Shell {
             app::WIN_H,
             eframe::root_viewport_scale(),
             self.app.placement_offset(),
+            self.app.settings.show_on_fullscreen,
         ) && !self.placed {
             self.placed=true;
             ctx.send_viewport_cmd(egui::ViewportCommand::Visible(true));

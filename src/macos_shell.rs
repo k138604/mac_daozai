@@ -23,8 +23,8 @@ use fs2::FileExt;
 use objc2::rc::Retained;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
-    NSApplication, NSMainMenuWindowLevel, NSEvent, NSScreen, NSView, NSWindow,
-    NSWindowCollectionBehavior,
+    NSApplication, NSMainMenuWindowLevel, NSScreenSaverWindowLevel, NSEvent, NSScreen, NSView,
+    NSWindow, NSWindowCollectionBehavior,
 };
 use objc2_foundation::{NSPoint, NSRect, NSSize};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
@@ -43,6 +43,8 @@ const LAUNCH_AGENT_LABEL: &str = "com.daozai.macos";
 const BOTTOM_MARGIN: f64 = 6.0;
 /// 窗口距屏幕顶部的层级。3 是 winit 的 floating，压不住菜单栏；24 与菜单栏同级。
 const WINDOW_LEVEL: isize = NSMainMenuWindowLevel;
+/// 开启「全屏时显示」时使用的层级：高于浏览器全屏窗口，低于屏幕保护/系统遮挡层。
+const FULLSCREEN_WINDOW_LEVEL: isize = NSScreenSaverWindowLevel + 1;
 
 /// 菜单栏点击后交给 `Shell` 处理的动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -207,6 +209,8 @@ pub struct MacShell {
     fake_safe_top: Option<f64>,
     /// 上次定位参数；相同参数不重复调用 AppKit。
     placed_key: Option<(Dock, bool, f32, f32, f32, i32, i32, f64)>,
+    /// 当前窗口是否处于「全屏置顶」层级，避免每帧重复 setLevel。
+    fullscreen_level: Option<bool>,
     /// 当前是否允许窗口接收鼠标事件。
     ignores_mouse: bool,
 }
@@ -228,6 +232,7 @@ impl MacShell {
             instance_lock: instance_lock(),
             fake_safe_top,
             placed_key: None,
+            fullscreen_level: None,
             ignores_mouse: false,
         }
     }
@@ -349,6 +354,26 @@ impl MacShell {
     /// 是含通知余量的完整画布尺寸；`scale` 是 `eframe::root_viewport_scale()`，
     /// `offset` 是 -1..=1 的沿边位置。AppKit 的 frame 单位是原生点，而 egui 的逻辑点
     /// 在开启主窗口缩放后会被 `scale` 除一次，所以这里必须把三者都乘回去。
+    /// 按「全屏时显示」开关切换窗口层级。
+    /// 开启时用高于浏览器全屏窗口的层级，关闭时回到菜单栏层级。
+    /// 只在状态变化时调用 setLevel，避免每帧触发 AppKit 重排。
+    fn apply_fullscreen_level(&mut self, show_on_fullscreen: bool) {
+        if self.fullscreen_level == Some(show_on_fullscreen) {
+            return;
+        }
+        let level = if show_on_fullscreen {
+            FULLSCREEN_WINDOW_LEVEL
+        } else {
+            WINDOW_LEVEL
+        };
+        // 借用限定在块内：setLevel 完成后再改状态字段，避开借用冲突。
+        if self.window.is_none() {
+            return;
+        }
+        self.window.as_ref().expect("window checked above").setLevel(level);
+        self.fullscreen_level = Some(show_on_fullscreen);
+    }
+
     /// 顶部按刘海安全区避让，底部按 visibleFrame 避开 Dock。
     pub fn place(
         &mut self,
@@ -359,7 +384,11 @@ impl MacShell {
         window_height: f32,
         scale: f32,
         offset: f32,
+        show_on_fullscreen: bool,
     ) -> bool {
+        // 层级切换独立于定位缓存：即使位置参数没变，改开关也要立即生效。
+        // 必须在下面借用 self.window 之前调用，避免借用冲突。
+        self.apply_fullscreen_level(show_on_fullscreen);
         let (Some(window), Some(mtm)) = (self.window.as_ref(), self.mtm) else {
             return false;
         };

@@ -8562,7 +8562,11 @@ fn general_settings_controls_fit_when_resizing_to_minimum_width() {
             *capture.lock().unwrap()=Some(ctx.run(input,|ctx|(viewport.viewport_ui_cb)(ctx)));
         });
         // 皮肤与大小在「外观」，位置微调在「位置」。
-        for (tab,labels) in [(0,vec!["全屏时隐藏","游戏全屏防误触"]),(crate::extras::SETTINGS_TAB_APPEARANCE,vec!["经典","奶油","毛玻璃·浅","毛玻璃·深","悬浮云","恢复默认"]),(crate::extras::SETTINGS_TAB_POSITION,vec!["恢复居中"])] {
+        #[cfg(target_os = "macos")]
+        let general_labels=vec!["全屏时显示岛仔","游戏全屏防误触"];
+        #[cfg(not(target_os = "macos"))]
+        let general_labels=vec!["全屏时隐藏","游戏全屏防误触"];
+        for (tab,labels) in [(0,general_labels),(crate::extras::SETTINGS_TAB_APPEARANCE,vec!["经典","奶油","毛玻璃·浅","毛玻璃·深","悬浮云","恢复默认"]),(crate::extras::SETTINGS_TAB_POSITION,vec!["恢复居中"])] {
         h.app.settings_tab=tab;
         for _ in 0..3 {let _=h.ctx.run(Default::default(),|ctx|h.app.settings_ui(ctx,false));}
         let frame=output.lock().unwrap().take().unwrap();

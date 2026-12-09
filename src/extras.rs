@@ -1288,8 +1288,21 @@ impl App {
         self.settings_editing=false;
         match self.settings_category {
             0=>{
-                let choices=[(crate::tr!("吉祥物", "Mascot"),self.settings.pet),(crate::tr!("极简刘海", "Minimal Mode"),self.settings.minimal),(crate::tr!("系统提示", "System Alerts"),self.settings.system_hud),(crate::tr!("全屏隐藏", "Hide in Full Screen"),self.settings.hide_fullscreen)];
-                for (i,(name,on)) in choices.iter().enumerate(){let x=42.0+(i%2) as f32*169.0;let y=57.0+(i/2) as f32*27.0;let text=format!("{}  {}",name,if *on{crate::tr!("开", "On")}else{crate::tr!("关", "Off")});if setting_button(c,x,y,158.0,&text,*on,&format!("general-{i}")){match i{0=>self.set_pet(!self.settings.pet),1=>self.set_minimal(!self.settings.minimal),2=>self.settings.system_hud=!self.settings.system_hud,_=>self.settings.hide_fullscreen=!self.settings.hide_fullscreen}}}
+                #[cfg(target_os = "macos")]
+                let fullscreen_label=crate::tr!("全屏显示", "Show on Full Screen");
+                #[cfg(not(target_os = "macos"))]
+                let fullscreen_label=crate::tr!("全屏隐藏", "Hide in Full Screen");
+                #[cfg(target_os = "macos")]
+                let fullscreen_on=self.settings.show_on_fullscreen;
+                #[cfg(not(target_os = "macos"))]
+                let fullscreen_on=self.settings.hide_fullscreen;
+                let choices=[(crate::tr!("吉祥物", "Mascot"),self.settings.pet),(crate::tr!("极简刘海", "Minimal Mode"),self.settings.minimal),(crate::tr!("系统提示", "System Alerts"),self.settings.system_hud),(fullscreen_label,fullscreen_on)];
+                for (i,(name,on)) in choices.iter().enumerate(){let x=42.0+(i%2) as f32*169.0;let y=57.0+(i/2) as f32*27.0;let text=format!("{}  {}",name,if *on{crate::tr!("开", "On")}else{crate::tr!("关", "Off")});if setting_button(c,x,y,158.0,&text,*on,&format!("general-{i}")){match i{0=>self.set_pet(!self.settings.pet),1=>self.set_minimal(!self.settings.minimal),2=>self.settings.system_hud=!self.settings.system_hud,_=>{
+                    #[cfg(target_os = "macos")]
+                    {self.settings.show_on_fullscreen=!self.settings.show_on_fullscreen;}
+                    #[cfg(not(target_os = "macos"))]
+                    {self.settings.hide_fullscreen=!self.settings.hide_fullscreen;}
+                }}}}
                 c.text(42.0,116.0,crate::tr!("岛仔收起时常驻；极简模式保留细线", "Minimal mode shows a thin line when collapsed."),10.5,W::Regular,theme::GRAY,H::Left);
             }
             1 if self.health_time=>self.health_time_page(c),
@@ -2636,6 +2649,9 @@ impl App {
                             setting_row(ui,crate::tr!("开机启动", "Start with Windows"),hint,&mut a);
                             if a!=enabled{self.pending.push(Cmd::SetAutostart(a));}
                             ui.separator();
+                            #[cfg(target_os = "macos")]
+                            setting_row(ui,crate::tr!("全屏时显示岛仔", "Show on Full Screen"),crate::tr!("浏览器或 App 全屏时，岛仔仍显示在最上层；关闭则全屏时隐藏", "Keep Daozai above full-screen apps such as browsers. Turn off to hide it."),&mut self.settings.show_on_fullscreen);
+                            #[cfg(not(target_os = "macos"))]
                             setting_row(ui,crate::tr!("全屏时隐藏", "Hide in Full Screen"),crate::tr!("全屏隐藏岛仔，健康提醒静默保留", "Hide Daozai during full-screen activity. Health alerts stay quiet."),&mut self.settings.hide_fullscreen);
                             ui.separator();
                             setting_row(ui,crate::tr!("游戏全屏防误触", "Full-Screen Game Protection"),crate::tr!("识别到同屏全屏游戏时收起岛仔，鼠标经过也不会展开", "Keep Daozai closed while a full-screen game is active on this display."),&mut self.settings.fullscreen_game_guard);

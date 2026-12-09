@@ -19,9 +19,9 @@ cd "$PROJECT_ROOT"
 VERSION="$(grep -m1 '^version = ' Cargo.toml | sed -E 's/version = "([^"]+)".*/\1/')"
 TARGET="aarch64-apple-darwin"
 BIN="$PROJECT_ROOT/target/$TARGET/release/daozai"
-APP_NAME="Daozai"
+APP_NAME="rust_daozai"
 BUNDLE_ID="com.daozai.daozai"
-DMG_NAME="Daozai-v${VERSION}-macos-arm64.dmg"
+DMG_NAME="rust_daozai-v${VERSION}-macos-arm64.dmg"
 DIST="$PROJECT_ROOT/dist"
 STAGING="$DIST/.macos-staging"
 APP="$STAGING/$APP_NAME.app"
@@ -29,6 +29,14 @@ APP="$STAGING/$APP_NAME.app"
 if [[ ! -x "$BIN" ]]; then
   echo "找不到 release 二进制：$BIN" >&2
   echo "请先运行：cargo build --release --bin daozai --target $TARGET" >&2
+  exit 1
+fi
+
+# 正在播放桥接库：macOS 15.4+ 读系统媒体信息必须走它（见 build-macos-nowplaying.sh）。
+"$PROJECT_ROOT/scripts/build-macos-nowplaying.sh" "$TARGET" release
+NOWPLAYING_DYLIB="$PROJECT_ROOT/target/$TARGET/release/libdaozai_nowplaying.dylib"
+if [[ ! -f "$NOWPLAYING_DYLIB" ]]; then
+  echo "正在播放桥接库生成失败：$NOWPLAYING_DYLIB" >&2
   exit 1
 fi
 
@@ -56,6 +64,7 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 <plist version="1.0">
 <dict>
   <key>CFBundleName</key><string>$APP_NAME</string>
+  <!-- 用户可见名保持「岛仔」，仅 .app 文件名用 rust_daozai -->
   <key>CFBundleDisplayName</key><string>岛仔</string>
   <key>CFBundleIdentifier</key><string>$BUNDLE_ID</string>
   <key>CFBundleVersion</key><string>$VERSION</string>
@@ -70,9 +79,11 @@ cat > "$APP/Contents/Info.plist" <<PLIST
 </plist>
 PLIST
 
-# ---- 3. 放入二进制与文档 ----------------------------------------------------
+# ---- 3. 放入二进制、桥接库与文档 -------------------------------------------
 cp "$BIN" "$APP/Contents/MacOS/daozai"
 chmod +x "$APP/Contents/MacOS/daozai"
+# 正在播放桥接库：Rust 侧从 ../Resources 加载，必须由系统 perl 调用。
+cp "$NOWPLAYING_DYLIB" "$APP/Contents/Resources/libdaozai_nowplaying.dylib"
 cp LICENSE THIRD_PARTY_NOTICES.txt "$STAGING/"
 
 # ---- 4. ad-hoc 签名 ---------------------------------------------------------

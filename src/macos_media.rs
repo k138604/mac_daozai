@@ -1,12 +1,13 @@
-//! macOS 媒体适配：用 AppleScript 读取 Apple Music（Music.app）与 Spotify 的「正在播放」。
+//! macOS 媒体适配：读取系统「正在播放」，覆盖 Apple Music / Spotify / 网易云音乐 /
+//! 浏览器标签页（B站、YouTube 等）等所有向系统上报播放信息的来源。
 //!
-//! 为什么不用私有框架：macOS 没有公开的「全局正在播放」读取 API，`MPNowPlayingInfoCenter`
-//! 只用于写入本 App 的播放信息。社区方案依赖私有 MediaRemote 框架，系统升级即可能失效，
-//! 因此首版走两家播放器都公开支持的 AppleScript 字典，不申请辅助功能权限。
+//! 读取走 `nowplaying_bridge`（Swift 动态库 + 系统 perl 加载 MediaRemote），
+//! 因为 macOS 15.4 起普通第三方进程读 MediaRemote 只会拿到空字典；
+//! AppleScript 仅作为桥接不可用时的兜底，仍支持 Music.app 与 Spotify。
 //!
 //! 能力边界（与 Windows 版 SMTC 对齐后的取舍）：
-//! - 读取：曲名 / 歌手 / 专辑 / 时长 / 播放位置 / 播放状态；播放器没在运行时返回 None。
-//! - 控制：播放暂停 / 上一首 / 下一首 / 跳转指定秒数。
+//! - 读取：曲名 / 歌手 / 专辑 / 时长 / 播放位置 / 播放状态；没有正在播放时返回 None。
+//! - 控制：播放暂停 / 上一首 / 下一首 / 跳转指定秒数，经系统媒体命令下发。
 //! - 音量：macOS 没有「单个 App 音量」的公开接口，音量条改为系统输出音量，
 //!   由 `music_volume` 在 macOS 分支调用本模块的 `system_volume` 系列函数。
 
@@ -104,8 +105,54 @@ fn parse(raw: &str, app: &str) -> Option<NowPlaying> {
     })
 }
 
-/// 查询当前正在播放的媒体。优先返回正在播放的播放器；都在暂停时返回第一个有曲目的。
+/// 把桥接快照映射成 UI 使用的 NowPlaying。
+fn from_snapshot(snap: crate::nowplaying_bridge::Snapshot) -> NowPlaying {
+    NowPlaying {
+        title: snap.title,
+        artist: snap.artist,
+        album: snap.album,
+        source: snap.source,
+        song_id: None,
+        playing: snap.playing,
+        position: snap.position,
+        sampled_at: Some(Instant::now()),
+        event_time_ms: None,
+        duration: snap.duration,
+        artwork: None,
+        playback_type: MediaKind::Music,
+        volume: None,
+    }
+}
+
+/// 缓存最近一次桥接结果：轮询间隔 250ms，避免每帧都启动 perl 进程。
+fn cached_bridge_query() -> Option<crate::nowplaying_bridge::Snapshot> {
+    use std::time::{Duration, Instant as StdInstant};
+    static CACHE: std::sync::Mutex<Option<(StdInstant, Option<crate::nowplaying_bridge::Snapshot>)>> =
+        std::sync::Mutex::new(None);
+    const TTL: Duration = Duration::from_millis(400);
+    let now = StdInstant::now();
+    if let Ok(cache) = CACHE.lock() {
+        if let Some((at, value)) = &*cache {
+            if now.duration_since(*at) < TTL {
+                return value.clone();
+            }
+        }
+    }
+    let value = crate::nowplaying_bridge::invoke(crate::nowplaying_bridge::Call::Query, None)
+        .and_then(|raw| crate::nowplaying_bridge::parse_snapshot(&raw));
+    if let Ok(mut cache) = CACHE.lock() {
+        *cache = Some((now, value.clone()));
+    }
+    value
+}
+
+/// 查询当前正在播放的媒体。
+/// 优先读系统正在播放信息（覆盖浏览器/网易云等），桥接不可用时回退到 AppleScript。
 pub(crate) fn query() -> Option<NowPlaying> {
+    if let Some(snap) = cached_bridge_query() {
+        return Some(from_snapshot(snap));
+    }
+    // 兜底：逐个查 AppleScript 播放器。优先正在播放，都暂停时取第一个有曲目的。
     let mut paused = None;
     for app in APPS {
         let Some(media) = osascript(&query_script(app)).and_then(|raw| parse(&raw, app)) else {
@@ -133,13 +180,46 @@ fn app_name(source: &str) -> Option<&'static str> {
     }
 }
 
-/// 来源是否是 macOS 支持的播放器。音量条只对这两家开放，避免任意来源改系统音量。
+/// 系统正在播放的来源名集合（由 Swift 桥接的 sourceName 产出）。
+fn is_bridge_source(source: &str) -> bool {
+    let source = source.trim().to_ascii_lowercase();
+    matches!(
+        source.as_str(),
+        "chrome" | "safari" | "firefox" | "edge" | "bilibili"
+            | "neteasecloudmusic" | "electron"
+    )
+}
+
+/// 来源是否受支持。Music/Spotify 走 AppleScript，其余系统来源走媒体命令桥接。
+/// 音量条对系统来源也开放：macOS 没有单 App 音量，控制的本来就是系统输出音量。
 pub(crate) fn is_supported_source(source: &str) -> bool {
     app_name(source).is_some()
+        || (is_bridge_source(source) && crate::nowplaying_bridge::dylib_path().is_some())
 }
 
 /// 播放控制：播放暂停 / 上一首 / 下一首 / 跳转。返回是否成功受理。
 pub(crate) fn control(cmd: Transport, source: &str) -> bool {
+    use crate::nowplaying_bridge::Call;
+    if let Transport::Seek(seconds) = cmd {
+        return seek(seconds, source);
+    }
+    // 音量由 music_volume 走系统输出音量，不在这里处理。
+    if matches!(cmd, Transport::SetVolume(_) | Transport::SetMute(_)) {
+        return false;
+    }
+    // 系统正在播放来源：走统一的媒体命令。
+    if is_bridge_source(source) {
+        let call = match cmd {
+            Transport::Toggle => Call::Toggle,
+            Transport::Next => Call::Next,
+            Transport::Prev => Call::Prev,
+            _ => return false,
+        };
+        return crate::nowplaying_bridge::invoke(call, None)
+            .and_then(|raw| raw.parse::<i32>().ok())
+            .unwrap_or(0)
+            == 1;
+    }
     let Some(app) = app_name(source) else {
         return false;
     };
@@ -149,17 +229,24 @@ pub(crate) fn control(cmd: Transport, source: &str) -> bool {
         ),
         Transport::Next => format!("tell application \"{app}\" to next track"),
         Transport::Prev => format!("tell application \"{app}\" to previous track"),
-        Transport::Seek(seconds) => return seek(seconds, source),
-        // 音量由 music_volume 走系统输出音量，不在这里处理。
-        Transport::SetVolume(_) | Transport::SetMute(_) => return false,
+        _ => return false,
     };
     osascript(&script).is_some()
 }
 
 /// 跳转并在短时间回读位置确认，避免播放器接口假成功。
 pub(crate) fn seek(seconds: f64, source: &str) -> bool {
+    use crate::nowplaying_bridge::Call;
     if !seconds.is_finite() || seconds < 0.0 {
         return false;
+    }
+    // 系统来源走媒体命令跳转，缓存要清掉否则回读会拿到旧位置。
+    if is_bridge_source(source) {
+        let ok = crate::nowplaying_bridge::invoke(Call::Seek, Some(seconds))
+            .and_then(|raw| raw.parse::<i32>().ok())
+            .unwrap_or(0)
+            == 1;
+        return ok;
     }
     let Some(app) = app_name(source) else {
         return false;
