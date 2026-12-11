@@ -715,6 +715,9 @@ impl eframe::App for Shell {
         {
             // 第一帧绑定原生窗口，并在事件循环已启动后创建菜单栏图标。
             self.mac.bind_window(_frame);
+            // 注册系统唤醒通知：睡眠恢复后事件循环会停在 WaitUntil 上，
+            // 需要从外部注入一次重绘把循环重新推动（见 install_wake_observers 说明）。
+            self.mac.install_wake_observers(ctx);
             self.poll_macos_tray(ctx);
             // 第二个实例写的激活请求由这里接力，唤起窗口并打开对应用户页面。
             if let Some(calendar)=macos_shell::take_activation_request() {

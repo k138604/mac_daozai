@@ -15,18 +15,24 @@
 
 use std::fs::{File, OpenOptions};
 use std::path::{Path, PathBuf};
+use std::ptr::NonNull;
 use std::sync::{Arc, OnceLock};
 
+use block2::RcBlock;
 use eframe::egui::{self, Rect};
 use eframe::Frame;
 use fs2::FileExt;
 use objc2::rc::Retained;
+use objc2::runtime::ProtocolObject;
 use objc2::MainThreadMarker;
 use objc2_app_kit::{
     NSApplication, NSApplicationActivationPolicy, NSMainMenuWindowLevel, NSScreenSaverWindowLevel,
-    NSEvent, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior,
+    NSEvent, NSScreen, NSView, NSWindow, NSWindowCollectionBehavior, NSWorkspace,
+    NSWorkspaceDidWakeNotification, NSWorkspaceScreensDidWakeNotification,
 };
-use objc2_foundation::{NSPoint, NSRect, NSSize};
+use objc2_foundation::{
+    NSNotification, NSNotificationName, NSObjectProtocol, NSPoint, NSRect, NSSize,
+};
 use raw_window_handle::{HasWindowHandle, RawWindowHandle};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuItem, PredefinedMenuItem};
 use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
@@ -45,6 +51,14 @@ const BOTTOM_MARGIN: f64 = 6.0;
 const WINDOW_LEVEL: isize = NSMainMenuWindowLevel;
 /// 开启「全屏时显示」时使用的层级：高于浏览器全屏窗口，低于屏幕保护/系统遮挡层。
 const FULLSCREEN_WINDOW_LEVEL: isize = NSScreenSaverWindowLevel + 1;
+
+/// 是否需要把新的勾选状态写回原生菜单项。
+///
+/// 首次同步（尚无缓存值）或状态确实变化时返回 true；状态没变时跳过，避免每帧
+/// 触发原生菜单更新。抽成纯函数便于在单测中覆盖，不依赖 AppKit。
+fn should_update_checkbox(previous: Option<bool>, current: bool) -> bool {
+    previous != Some(current)
+}
 
 /// 菜单栏点击后交给 `Shell` 处理的动作。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,6 +229,12 @@ pub struct MacShell {
     dock_hidden: Option<bool>,
     /// 当前是否允许窗口接收鼠标事件。
     ignores_mouse: bool,
+    /// 菜单栏「开机启动」勾选的上次同步值。`set_checked` 会触发原生菜单更新，
+    /// `autostart_status()` 每次都要访问磁盘，所以只在状态真变化时才做，避免每帧空转。
+    tray_autostart_checked: Option<bool>,
+    /// 系统睡眠/唤醒通知的观察者句柄。必须长期持有：一旦 drop，通知中心会自动注销观察，
+    /// 之后系统唤醒就再没有外部事件能把停摆的事件循环唤醒。
+    wake_observers: Vec<Retained<ProtocolObject<dyn NSObjectProtocol>>>,
 }
 
 impl MacShell {
@@ -237,12 +257,54 @@ impl MacShell {
             fullscreen_level: None,
             dock_hidden: None,
             ignores_mouse: false,
+            tray_autostart_checked: None,
+            wake_observers: Vec::new(),
         }
     }
 
     /// 是否成功持有单实例锁（诊断用）。
     pub fn has_instance_lock(&self) -> bool {
         self.instance_lock.is_some()
+    }
+
+    /// 注册系统「睡眠后唤醒」与「屏幕唤醒」通知。
+    ///
+    /// eframe 的事件循环靠 `ControlFlow::WaitUntil(下一帧时刻)` 驱动，而下一帧时刻
+    /// 是在每帧 `update()` 末尾安排的。macOS 睡眠时进程被挂起、定时器冻结；唤醒后
+    /// 如果没有任何外部事件，循环就一直停在 WaitUntil 上——表现为时钟不走、CPU 归零、
+    /// 鼠标移到岛上也没反应，正是待机恢复后卡死的现象。
+    ///
+    /// 这里在唤醒时从通知回调里请求一次重绘，把循环推动一帧；之后 `update()` 末尾的
+    /// `schedule_repaint` 会重新接过后续帧的调度。egui 的 `Context` 是 `Send + Sync`，
+    /// 通知回调可能不在主线程，调用 `request_repaint()` 是线程安全的。
+    ///
+    /// 观察者必须保存在 `self.wake_observers` 中长期持有，否则 drop 后系统会自动注销。
+    pub fn install_wake_observers(&mut self, ctx: &egui::Context) {
+        if !self.wake_observers.is_empty() {
+            return;
+        }
+        let Some(_mtm) = self.mtm else {
+            return;
+        };
+        let center = NSWorkspace::sharedWorkspace().notificationCenter();
+        // 这两个通知名是 ObjC 导出的 extern static，读取必须放进 unsafe 块。
+        let names: [&NSNotificationName; 2] = unsafe {
+            [
+                NSWorkspaceDidWakeNotification,
+                NSWorkspaceScreensDidWakeNotification,
+            ]
+        };
+        for name in names {
+            let ctx = ctx.clone();
+            // addObserverForName 要求 block 可 Send：捕获的只有线程安全的 egui Context。
+            let block = RcBlock::new(move |_: NonNull<NSNotification>| {
+                ctx.request_repaint();
+            });
+            let observer: Retained<ProtocolObject<dyn NSObjectProtocol>> = unsafe {
+                center.addObserverForName_object_queue_usingBlock(Some(name), None, None, &block)
+            };
+            self.wake_observers.push(observer);
+        }
     }
 
     /// 绑定原生窗口并做一次性初始化：置顶层级、无阴影、激活、创建菜单栏图标。
@@ -338,7 +400,11 @@ impl MacShell {
     }
 
     /// 读取菜单栏事件，同时同步自启动勾选状态。
-    pub fn poll_tray(&self) -> Vec<TrayEvent> {
+    ///
+    /// 勾选状态只在变化时写回：`autostart_status()` 要访问磁盘，`set_checked()` 会触发
+    /// 原生菜单更新。每帧无条件做这两件事，在 60fps 下就是每秒 60 次磁盘查询和菜单重绘，
+    /// 是长期运行时确认存在、又完全不必要的开销。
+    pub fn poll_tray(&mut self) -> Vec<TrayEvent> {
         let mut events = Vec::new();
         while let Ok(event) = MenuEvent::receiver().try_recv() {
             match event.id.as_ref() {
@@ -351,8 +417,12 @@ impl MacShell {
                 _ => {}
             }
         }
-        if let Some(item) = &self.autostart_item {
-            item.set_checked(autostart_status() == AutostartState::On);
+        let checked = autostart_status() == AutostartState::On;
+        if should_update_checkbox(self.tray_autostart_checked, checked) {
+            self.tray_autostart_checked = Some(checked);
+            if let Some(item) = &self.autostart_item {
+                item.set_checked(checked);
+            }
         }
         events
     }
@@ -574,6 +644,19 @@ impl MacShell {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn checkbox_written_only_on_first_sync_or_state_change() {
+        // 首帧必须同步一次，让菜单反映真实状态。
+        assert!(should_update_checkbox(None, false));
+        assert!(should_update_checkbox(None, true));
+        // 状态没变：每帧都在跑的轮询不应重复写回原生菜单。
+        assert!(!should_update_checkbox(Some(false), false));
+        assert!(!should_update_checkbox(Some(true), true));
+        // 状态翻转：立即写回。
+        assert!(should_update_checkbox(Some(false), true));
+        assert!(should_update_checkbox(Some(true), false));
+    }
 
     #[test]
     fn launch_agent_plist_uses_current_executable_and_escapes_path() {
